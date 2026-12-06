@@ -1,0 +1,1153 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum Role {
+  SUPER_ADMIN
+  COMPANY_ADMIN
+  BRANCH_MANAGER
+  BOOKING_STAFF
+  DISPATCH_STAFF
+  DELIVERY_AGENT
+  ACCOUNTANT
+  CUSTOMER
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum CompanyStatus {
+  TRIAL
+  ACTIVE
+  SUSPENDED
+}
+
+enum Plan {
+  STARTER
+  GROWTH
+  ENTERPRISE
+}
+
+enum ShipmentScope {
+  DOMESTIC
+  INTERNATIONAL
+}
+
+enum ContentType {
+  DOCUMENT
+  PARCEL
+}
+
+enum ShipmentStatus {
+  BOOKED
+  RECEIVED
+  PROCESSING
+  READY_FOR_DISPATCH
+  DISPATCHED
+  IN_TRANSIT
+  ARRIVED_AT_HUB
+  OUT_FOR_DELIVERY
+  DELIVERED
+  DELIVERY_FAILED
+  ON_HOLD
+  RETURNED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PARTIAL
+  PAID
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  DIGITAL_WALLET
+  CARD
+  ONLINE
+  CREDIT_ACCOUNT
+}
+
+enum CustomerType {
+  INDIVIDUAL
+  BUSINESS
+}
+
+enum ChargeType {
+  BASE
+  HANDLING
+  FUEL
+  INSURANCE
+  PACKAGING
+  REMOTE_AREA
+  OTHER
+}
+
+enum DocumentType {
+  SUPPORTING
+  PARCEL_PHOTO
+  CUSTOMS_DECLARATION
+  COMMERCIAL_INVOICE
+  EXPORT_DOC
+  IMPORT_DOC
+  POD_PHOTO
+  POD_SIGNATURE
+  OTHER
+}
+
+enum FileVisibility {
+  PRIVATE
+  PUBLIC
+}
+
+enum ManifestType {
+  BRANCH_TRANSFER
+  PARTNER_HANDOVER
+}
+
+enum ManifestStatus {
+  DRAFT
+  DISPATCHED
+  IN_TRANSIT
+  RECEIVED
+  CANCELLED
+}
+
+enum HandoverType {
+  DISPATCH
+  RECEIVE
+  PARTNER
+}
+
+enum AssignmentStatus {
+  ASSIGNED
+  OUT_FOR_DELIVERY
+  DELIVERED
+  FAILED
+  CANCELLED
+}
+
+enum FailureReason {
+  RECIPIENT_UNAVAILABLE
+  WRONG_ADDRESS
+  REFUSED
+  PREMISES_CLOSED
+  PAYMENT_NOT_READY
+  OTHER
+}
+
+enum PickupStatus {
+  NEW
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+}
+
+enum PartnerType {
+  DOMESTIC
+  INTERNATIONAL
+  BOTH
+}
+
+enum IntegrationProvider {
+  MANUAL
+}
+
+enum CustomsPurpose {
+  DOCUMENTS
+  GIFT
+  COMMERCIAL
+  SAMPLE
+  PERSONAL_EFFECTS
+  RETURN
+}
+
+enum CustomerMatchRule {
+  PHONE
+  EMAIL
+  PHONE_OR_EMAIL
+  NONE
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  VOID
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  SMS
+  WHATSAPP
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
+// ============================================================================
+// CORE TENANT, SETTINGS, AUTH & RBAC
+// ============================================================================
+
+model Company {
+  id             String        @id @default(cuid())
+  name           String
+  slug           String        @unique
+  legalName      String?
+  registrationNo String?
+  taxId          String?
+  email          String?
+  phone          String?
+  website        String?
+  addressLine    String?
+  city           String?
+  country        String        @db.VarChar(2)
+  status         CompanyStatus @default(ACTIVE)
+  plan           Plan          @default(STARTER)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  settings                  CompanySettings?
+  users                     User[]
+  branches                  Branch[]
+  serviceTypes              ServiceType[]
+  customers                 Customer[]
+  customerAddresses         CustomerAddress[]
+  customerNotes             CustomerNote[]
+  shipments                 Shipment[]
+  shipmentItems             ShipmentItem[]
+  shipmentCharges           ShipmentCharge[]
+  shipmentEvents            ShipmentEvent[]
+  storedFiles               StoredFile[]
+  shipmentDocuments         ShipmentDocument[]
+  sequences                 Sequence[]
+  shippingRates             ShippingRate[]
+  payments                  Payment[]
+  invoices                  Invoice[]
+  invoiceLines              InvoiceLine[]
+  expenses                  Expense[]
+  notifications             Notification[]
+  courierPartners           CourierPartner[]
+  partnerTrackingReferences PartnerTrackingReference[]
+  customsDeclarations       CustomsDeclaration[]
+  dispatchManifests         DispatchManifest[]
+  manifestItems             ManifestItem[]
+  handovers                 Handover[]
+  deliveryAssignments       DeliveryAssignment[]
+  deliveryAttempts          DeliveryAttempt[]
+  deliveryProofs            DeliveryProof[]
+  pickupRequests            PickupRequest[]
+  auditLogs                 AuditLog[]
+
+  @@map("companies")
+}
+
+model CompanySettings {
+  id                      String            @id @default(cuid())
+  companyId               String            @unique
+  currency                String            @default("USD") @db.VarChar(3)
+  timezone                String            @default("UTC")
+  dateFormat              String            @default("dd MMM yyyy")
+  weightUnit              String            @default("kg")
+  dimensionUnit           String            @default("cm")
+  volumetricDivisor       Int               @default(5000)
+  trackingPrefix          String            @default("PRC")
+  trackingFormat          String            @default("{PREFIX}{YY}{MM}{SEQ:6}")
+  taxEnabled              Boolean           @default(false)
+  taxLabel                String            @default("Tax")
+  taxRate                 Decimal           @default(0) @db.Decimal(5, 2)
+  customerMatchRule       CustomerMatchRule @default(PHONE_OR_EMAIL)
+  blockDuplicateCustomers Boolean           @default(false)
+  statusWorkflow          Json
+  brandPrimary            String            @default("#A20F18")
+  brandSecondary          String            @default("#176B9D")
+  logoFileId              String?
+  faviconFileId           String?
+  portalHeadline          String?
+  portalTagline           String?
+  receiptFooter           String?
+  createdAt               DateTime          @default(now())
+  updatedAt               DateTime          @updatedAt
+
+  company     Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  logoFile    StoredFile? @relation("CompanyLogoFile", fields: [logoFileId], references: [id], onDelete: SetNull)
+  faviconFile StoredFile? @relation("CompanyFaviconFile", fields: [faviconFileId], references: [id], onDelete: SetNull)
+
+  @@map("company_settings")
+}
+
+model User {
+  id                 String     @id @default(cuid())
+  companyId          String?
+  branchId           String?
+  customerId         String?
+  role               Role
+  name               String
+  email              String     @unique
+  phone              String?
+  jobTitle           String?
+  passwordHash       String
+  status             UserStatus @default(ACTIVE)
+  extraPermissions   String[]   @default([])
+  revokedPermissions String[]   @default([])
+  lastLoginAt        DateTime?
+  mustChangePassword Boolean    @default(false)
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  company             Company?             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch              Branch?              @relation("BranchEmployees", fields: [branchId], references: [id], onDelete: SetNull)
+  customer            Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  managedBranches     Branch[]             @relation("BranchManager")
+  sessions            Session[]
+  passwordResetTokens PasswordResetToken[]
+  createdShipments    Shipment[]           @relation("ShipmentCreatedBy")
+  shipmentEvents      ShipmentEvent[]
+  uploadedFiles       StoredFile[]
+  shipmentDocuments   ShipmentDocument[]
+  receivedPayments    Payment[]
+  customerNotes       CustomerNote[]
+  createdManifests    DispatchManifest[]
+  handedOverLogs      Handover[]           @relation("HandoverHandedBy")
+  receivedHandovers   Handover[]           @relation("HandoverReceivedBy")
+  agentAssignments    DeliveryAssignment[] @relation("DeliveryAgentUser")
+  assignedDeliveries  DeliveryAssignment[] @relation("DeliveryAssignedBy")
+  assignedPickups     PickupRequest[]      @relation("PickupAssignedTo")
+  recordedExpenses    Expense[]
+  auditLogs           AuditLog[]
+
+  @@index([companyId, role])
+  @@index([branchId])
+  @@index([customerId])
+  @@map("users")
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  userId     String
+  tokenHash  String   @unique
+  expiresAt  DateTime
+  ip         String?
+  userAgent  String?
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+// ============================================================================
+// NETWORK, SERVICES, RATES & CUSTOMERS
+// ============================================================================
+
+model Branch {
+  id          String   @id @default(cuid())
+  companyId   String
+  name        String
+  code        String
+  isHub       Boolean  @default(false)
+  addressLine String
+  city        String
+  state       String?
+  postalCode  String?
+  country     String   @db.VarChar(2)
+  phone       String?
+  email       String?
+  managerId   String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  company              Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  manager              User?                @relation("BranchManager", fields: [managerId], references: [id], onDelete: SetNull)
+  employees            User[]               @relation("BranchEmployees")
+  originShipments      Shipment[]           @relation("ShipmentOriginBranch")
+  destinationShipments Shipment[]           @relation("ShipmentDestinationBranch")
+  currentShipments     Shipment[]           @relation("ShipmentCurrentBranch")
+  shipmentEvents       ShipmentEvent[]
+  originManifests      DispatchManifest[]   @relation("ManifestOriginBranch")
+  destinationManifests DispatchManifest[]   @relation("ManifestDestinationBranch")
+  deliveryAssignments  DeliveryAssignment[]
+  expenses             Expense[]
+
+  @@unique([companyId, code])
+  @@index([companyId])
+  @@index([managerId])
+  @@map("branches")
+}
+
+model ServiceType {
+  id               String        @id @default(cuid())
+  companyId        String
+  name             String
+  code             String
+  scope            ShipmentScope
+  description      String?
+  estimatedDaysMin Int
+  estimatedDaysMax Int
+  handlingFee      Decimal       @default(0) @db.Decimal(12, 2)
+  isActive         Boolean       @default(true)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  company       Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipments     Shipment[]
+  shippingRates ShippingRate[]
+
+  @@unique([companyId, code])
+  @@index([companyId])
+  @@map("service_types")
+}
+
+model Customer {
+  id              String       @id @default(cuid())
+  companyId       String
+  type            CustomerType @default(INDIVIDUAL)
+  name            String
+  businessName    String?
+  phone           String
+  phoneNormalized String
+  email           String?
+  emailNormalized String?
+  taxId           String?
+  notes           String?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  company           Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  addresses         CustomerAddress[]
+  customerNotes     CustomerNote[]
+  users             User[]
+  sentShipments     Shipment[]        @relation("ShipmentSenderCustomer")
+  receivedShipments Shipment[]        @relation("ShipmentReceiverCustomer")
+  invoices          Invoice[]
+
+  @@index([companyId, phoneNormalized])
+  @@index([companyId, emailNormalized])
+  @@index([companyId])
+  @@map("customers")
+}
+
+model CustomerAddress {
+  id         String   @id @default(cuid())
+  companyId  String
+  customerId String
+  label      String
+  line1      String
+  line2      String?
+  city       String
+  state      String?
+  postalCode String?
+  country    String   @db.VarChar(2)
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([customerId])
+  @@map("customer_addresses")
+}
+
+model CustomerNote {
+  id         String   @id @default(cuid())
+  companyId  String
+  customerId String
+  authorId   String
+  body       String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  author   User     @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([companyId])
+  @@index([customerId])
+  @@index([authorId])
+  @@map("customer_notes")
+}
+
+// ============================================================================
+// SHIPMENTS, TRACKING, FILES & PRICING
+// ============================================================================
+
+model Shipment {
+  id                    String         @id @default(cuid())
+  companyId             String
+  trackingNumber        String
+  scope                 ShipmentScope
+  contentType           ContentType
+  serviceTypeId         String
+  originBranchId        String
+  destinationBranchId   String?
+  currentBranchId       String?
+  originCity            String
+  originCountry         String         @db.VarChar(2)
+  destinationCity       String
+  destinationCountry    String         @db.VarChar(2)
+  senderCustomerId      String?
+  senderName            String
+  senderPhone           String
+  senderEmail           String?
+  senderAddress         String
+  senderCity            String
+  senderCountry         String         @db.VarChar(2)
+  receiverCustomerId    String?
+  receiverName          String
+  receiverPhone         String
+  receiverEmail         String?
+  receiverAddress       String
+  receiverCity          String
+  receiverCountry       String         @db.VarChar(2)
+  receiverPostalCode    String?
+  weight                Decimal        @db.Decimal(10, 3)
+  chargeableWeight      Decimal        @db.Decimal(10, 3)
+  length                Decimal?       @db.Decimal(10, 2)
+  width                 Decimal?       @db.Decimal(10, 2)
+  height                Decimal?       @db.Decimal(10, 2)
+  pieces                Int            @default(1)
+  declaredValue         Decimal?       @db.Decimal(12, 2)
+  specialInstructions   String?
+  currency              String         @db.VarChar(3)
+  baseCharge            Decimal        @db.Decimal(12, 2)
+  additionalChargesTotal Decimal       @default(0) @db.Decimal(12, 2)
+  discount              Decimal        @default(0) @db.Decimal(12, 2)
+  taxAmount             Decimal        @default(0) @db.Decimal(12, 2)
+  totalAmount           Decimal        @db.Decimal(12, 2)
+  amountPaid            Decimal        @default(0) @db.Decimal(12, 2)
+  paymentMethod         PaymentMethod?
+  paymentStatus         PaymentStatus  @default(UNPAID)
+  currentStatus         ShipmentStatus @default(BOOKED)
+  estimatedDeliveryDate DateTime?
+  deliveredAt           DateTime?
+  cancelledAt           DateTime?
+  cancelReason          String?
+  courierPartnerId      String?
+  createdById           String
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  company             Company                    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  serviceType         ServiceType                @relation(fields: [serviceTypeId], references: [id], onDelete: Restrict)
+  originBranch        Branch                     @relation("ShipmentOriginBranch", fields: [originBranchId], references: [id], onDelete: Restrict)
+  destinationBranch   Branch?                    @relation("ShipmentDestinationBranch", fields: [destinationBranchId], references: [id], onDelete: SetNull)
+  currentBranch       Branch?                    @relation("ShipmentCurrentBranch", fields: [currentBranchId], references: [id], onDelete: SetNull)
+  senderCustomer      Customer?                  @relation("ShipmentSenderCustomer", fields: [senderCustomerId], references: [id], onDelete: SetNull)
+  receiverCustomer    Customer?                  @relation("ShipmentReceiverCustomer", fields: [receiverCustomerId], references: [id], onDelete: SetNull)
+  courierPartner      CourierPartner?            @relation(fields: [courierPartnerId], references: [id], onDelete: SetNull)
+  createdBy           User                       @relation("ShipmentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  items               ShipmentItem[]
+  charges             ShipmentCharge[]
+  events              ShipmentEvent[]
+  documents           ShipmentDocument[]
+  payments            Payment[]
+  invoiceLines        InvoiceLine[]
+  partnerReferences   PartnerTrackingReference[]
+  customsDeclaration  CustomsDeclaration?
+  manifestItems       ManifestItem[]
+  handovers           Handover[]
+  deliveryAssignments DeliveryAssignment[]
+  pickupRequests      PickupRequest[]
+
+  @@unique([companyId, trackingNumber])
+  @@index([companyId, createdAt])
+  @@index([companyId, currentStatus])
+  @@index([companyId, originBranchId])
+  @@index([companyId, destinationBranchId])
+  @@index([companyId, currentBranchId])
+  @@index([companyId, scope])
+  @@index([serviceTypeId])
+  @@index([senderCustomerId])
+  @@index([receiverCustomerId])
+  @@index([courierPartnerId])
+  @@index([createdById])
+  @@map("shipments")
+}
+
+model ShipmentItem {
+  id            String   @id @default(cuid())
+  companyId     String
+  shipmentId    String
+  description   String
+  quantity      Int      @default(1)
+  unitValue     Decimal  @db.Decimal(12, 2)
+  hsCode        String?
+  originCountry String?  @db.VarChar(2)
+  weight        Decimal? @db.Decimal(10, 3)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([shipmentId])
+  @@map("shipment_items")
+}
+
+model ShipmentCharge {
+  id         String     @id @default(cuid())
+  companyId  String
+  shipmentId String
+  type       ChargeType
+  label      String
+  amount     Decimal    @db.Decimal(12, 2)
+  createdAt  DateTime   @default(now())
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([shipmentId])
+  @@map("shipment_charges")
+}
+
+model ShipmentEvent {
+  id          String         @id @default(cuid())
+  companyId   String
+  shipmentId  String
+  status      ShipmentStatus
+  location    String
+  branchId    String?
+  remarks     String?
+  isPublic    Boolean        @default(true)
+  createdById String?
+  createdAt   DateTime       @default(now())
+
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipment  Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  branch    Branch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  createdBy User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([shipmentId, createdAt])
+  @@index([companyId])
+  @@index([branchId])
+  @@index([createdById])
+  @@map("shipment_events")
+}
+
+model StoredFile {
+  id           String         @id @default(cuid())
+  companyId    String
+  storageKey   String         @unique
+  originalName String
+  mimeType     String
+  size         Int
+  visibility   FileVisibility @default(PRIVATE)
+  uploadedById String
+  attachedAt   DateTime?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  company           Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  uploadedBy        User               @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  shipmentDocuments ShipmentDocument[]
+  logoForSettings   CompanySettings[]  @relation("CompanyLogoFile")
+  faviconForSettings CompanySettings[] @relation("CompanyFaviconFile")
+  podSignatures     DeliveryProof[]    @relation("PodSignatureFile")
+
+  @@index([companyId])
+  @@index([uploadedById])
+  @@map("stored_files")
+}
+
+model ShipmentDocument {
+  id           String       @id @default(cuid())
+  companyId    String
+  shipmentId   String
+  fileId       String
+  type         DocumentType
+  uploadedById String
+  createdAt    DateTime     @default(now())
+
+  company    Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipment   Shipment   @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  file       StoredFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  uploadedBy User       @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@index([companyId])
+  @@index([shipmentId])
+  @@index([fileId])
+  @@index([uploadedById])
+  @@map("shipment_documents")
+}
+
+model Sequence {
+  id        String @id @default(cuid())
+  companyId String
+  key       String
+  period    String
+  value     Int    @default(0)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, key, period])
+  @@index([companyId])
+  @@map("sequences")
+}
+
+model ShippingRate {
+  id                 String        @id @default(cuid())
+  companyId          String
+  name               String
+  scope              ShipmentScope
+  serviceTypeId      String
+  destinationCountry String?       @db.VarChar(2)
+  destinationCity    String?
+  minWeight          Decimal       @db.Decimal(10, 3)
+  maxWeight          Decimal       @db.Decimal(10, 3)
+  baseCharge         Decimal       @db.Decimal(12, 2)
+  perKgCharge        Decimal       @db.Decimal(12, 2)
+  minCharge          Decimal       @db.Decimal(12, 2)
+  isActive           Boolean       @default(true)
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  company     Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  serviceType ServiceType @relation(fields: [serviceTypeId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, scope, serviceTypeId, isActive])
+  @@index([serviceTypeId])
+  @@map("shipping_rates")
+}
+
+// ============================================================================
+// PAYMENTS & STAGE 4/5 SCHEMA MODELS (INVOICES, EXPENSES, NOTIFICATIONS)
+// ============================================================================
+
+model Payment {
+  id           String        @id @default(cuid())
+  companyId    String
+  shipmentId   String?
+  invoiceId    String?
+  amount       Decimal       @db.Decimal(12, 2)
+  method       PaymentMethod
+  reference    String?
+  receivedById String
+  receivedAt   DateTime      @default(now())
+  notes        String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  company    Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipment   Shipment? @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+  invoice    Invoice?  @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  receivedBy User      @relation(fields: [receivedById], references: [id], onDelete: Restrict)
+
+  @@index([companyId, receivedAt])
+  @@index([shipmentId])
+  @@index([invoiceId])
+  @@index([receivedById])
+  @@map("payments")
+}
+
+model Invoice {
+  id            String        @id @default(cuid())
+  companyId     String
+  invoiceNumber String
+  customerId    String?
+  status        InvoiceStatus @default(DRAFT)
+  currency      String        @db.VarChar(3)
+  subtotal      Decimal       @db.Decimal(12, 2)
+  discount      Decimal       @default(0) @db.Decimal(12, 2)
+  taxAmount     Decimal       @default(0) @db.Decimal(12, 2)
+  totalAmount   Decimal       @db.Decimal(12, 2)
+  amountPaid    Decimal       @default(0) @db.Decimal(12, 2)
+  issuedAt      DateTime?
+  dueDate       DateTime?
+  notes         String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  company  Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer Customer?     @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  lines    InvoiceLine[]
+  payments Payment[]
+
+  @@unique([companyId, invoiceNumber])
+  @@index([companyId])
+  @@index([customerId])
+  @@map("invoices")
+}
+
+model InvoiceLine {
+  id          String   @id @default(cuid())
+  companyId   String
+  invoiceId   String
+  shipmentId  String?
+  description String
+  quantity    Int      @default(1)
+  unitPrice   Decimal  @db.Decimal(12, 2)
+  lineTotal   Decimal  @db.Decimal(12, 2)
+  createdAt   DateTime @default(now())
+
+  company  Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice  Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  shipment Shipment? @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+
+  @@index([companyId])
+  @@index([invoiceId])
+  @@index([shipmentId])
+  @@map("invoice_lines")
+}
+
+model Expense {
+  id           String   @id @default(cuid())
+  companyId    String
+  branchId     String?
+  category     String
+  description  String
+  amount       Decimal  @db.Decimal(12, 2)
+  currency     String   @db.VarChar(3)
+  expenseDate  DateTime
+  recordedById String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  company    Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  branch     Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  recordedBy User    @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([companyId, expenseDate])
+  @@index([branchId])
+  @@index([recordedById])
+  @@map("expenses")
+}
+
+model Notification {
+  id          String              @id @default(cuid())
+  companyId   String
+  channel     NotificationChannel
+  status      NotificationStatus  @default(PENDING)
+  recipient   String
+  eventType   String
+  subject     String?
+  payload     Json
+  error       String?
+  sentAt      DateTime?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, createdAt])
+  @@map("notifications")
+}
+
+// ============================================================================
+// PARTNERS, CUSTOMS, DISPATCH, DELIVERY, PICKUPS & AUDIT
+// ============================================================================
+
+model CourierPartner {
+  id                      String              @id @default(cuid())
+  companyId               String
+  name                    String
+  code                    String
+  type                    PartnerType         @default(BOTH)
+  contactPerson           String?
+  email                   String?
+  phone                   String?
+  website                 String?
+  accountNumber           String?
+  trackingUrlTemplate     String?
+  integrationProvider     IntegrationProvider @default(MANUAL)
+  apiCredentialsEncrypted String?
+  isActive                Boolean             @default(true)
+  createdAt               DateTime            @default(now())
+  updatedAt               DateTime            @updatedAt
+
+  company            Company                    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipments          Shipment[]
+  trackingReferences PartnerTrackingReference[]
+  dispatchManifests  DispatchManifest[]
+
+  @@unique([companyId, code])
+  @@index([companyId])
+  @@map("courier_partners")
+}
+
+model PartnerTrackingReference {
+  id               String    @id @default(cuid())
+  companyId        String
+  shipmentId       String
+  partnerId        String
+  awbNumber        String?
+  partnerReference String?
+  handedOverAt     DateTime?
+  notes            String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  company  Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipment Shipment       @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  partner  CourierPartner @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+
+  @@index([companyId])
+  @@index([shipmentId])
+  @@index([partnerId])
+  @@index([companyId, awbNumber])
+  @@map("partner_tracking_references")
+}
+
+model CustomsDeclaration {
+  id                  String         @id @default(cuid())
+  companyId           String
+  shipmentId          String         @unique
+  purpose             CustomsPurpose
+  contentsDescription String
+  declaredValue       Decimal        @db.Decimal(12, 2)
+  currency            String         @db.VarChar(3)
+  incoterm            String?
+  exporterReference   String?
+  importerReference   String?
+  notes               String?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  company  Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@map("customs_declarations")
+}
+
+model DispatchManifest {
+  id                  String         @id @default(cuid())
+  companyId           String
+  manifestNumber      String
+  type                ManifestType
+  status              ManifestStatus @default(DRAFT)
+  originBranchId      String
+  destinationBranchId String?
+  courierPartnerId    String?
+  vehicleNumber       String?
+  driverName          String?
+  driverPhone         String?
+  notes               String?
+  createdById         String
+  dispatchedAt        DateTime?
+  receivedAt          DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  company           Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  originBranch      Branch          @relation("ManifestOriginBranch", fields: [originBranchId], references: [id], onDelete: Restrict)
+  destinationBranch Branch?         @relation("ManifestDestinationBranch", fields: [destinationBranchId], references: [id], onDelete: SetNull)
+  courierPartner    CourierPartner? @relation(fields: [courierPartnerId], references: [id], onDelete: SetNull)
+  createdBy         User            @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  items             ManifestItem[]
+  handovers         Handover[]
+
+  @@unique([companyId, manifestNumber])
+  @@index([companyId, status])
+  @@index([originBranchId])
+  @@index([destinationBranchId])
+  @@index([courierPartnerId])
+  @@index([createdById])
+  @@map("dispatch_manifests")
+}
+
+model ManifestItem {
+  id         String    @id @default(cuid())
+  companyId  String
+  manifestId String
+  shipmentId String
+  received   Boolean?
+  receivedAt DateTime?
+  remarks    String?
+  createdAt  DateTime  @default(now())
+
+  company  Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  manifest DispatchManifest @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+  shipment Shipment         @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@unique([manifestId, shipmentId])
+  @@index([companyId])
+  @@index([shipmentId])
+  @@map("manifest_items")
+}
+
+model Handover {
+  id             String       @id @default(cuid())
+  companyId      String
+  manifestId     String?
+  shipmentId     String?
+  type           HandoverType
+  handedById     String
+  receivedByName String
+  receivedById   String?
+  remarks        String?
+  createdAt      DateTime     @default(now())
+
+  company    Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  manifest   DispatchManifest? @relation(fields: [manifestId], references: [id], onDelete: SetNull)
+  shipment   Shipment?         @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+  handedBy   User              @relation("HandoverHandedBy", fields: [handedById], references: [id], onDelete: Restrict)
+  receivedBy User?             @relation("HandoverReceivedBy", fields: [receivedById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt])
+  @@index([manifestId])
+  @@index([shipmentId])
+  @@index([handedById])
+  @@index([receivedById])
+  @@map("handovers")
+}
+
+model DeliveryAssignment {
+  id           String           @id @default(cuid())
+  companyId    String
+  shipmentId   String
+  agentId      String
+  assignedById String
+  branchId     String
+  status       AssignmentStatus @default(ASSIGNED)
+  attemptCount Int              @default(0)
+  assignedAt   DateTime         @default(now())
+  startedAt    DateTime?
+  completedAt  DateTime?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  company    Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipment   Shipment          @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  agent      User              @relation("DeliveryAgentUser", fields: [agentId], references: [id], onDelete: Restrict)
+  assignedBy User              @relation("DeliveryAssignedBy", fields: [assignedById], references: [id], onDelete: Restrict)
+  branch     Branch            @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  attempts   DeliveryAttempt[]
+  proof      DeliveryProof?
+
+  @@index([companyId, agentId, status])
+  @@index([companyId, branchId])
+  @@index([shipmentId])
+  @@index([assignedById])
+  @@map("delivery_assignments")
+}
+
+model DeliveryAttempt {
+  id            String           @id @default(cuid())
+  companyId     String
+  assignmentId  String
+  outcome       AssignmentStatus
+  failureReason FailureReason?
+  remarks       String?
+  createdAt     DateTime         @default(now())
+
+  company    Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assignment DeliveryAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+  @@index([assignmentId])
+  @@map("delivery_attempts")
+}
+
+model DeliveryProof {
+  id              String   @id @default(cuid())
+  companyId       String
+  assignmentId    String   @unique
+  recipientName   String
+  relationship    String?
+  signatureFileId String?
+  photoFileIds    String[] @default([])
+  collectedAmount Decimal? @db.Decimal(12, 2)
+  remarks         String?
+  createdAt       DateTime @default(now())
+
+  company       Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assignment    DeliveryAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  signatureFile StoredFile?        @relation("PodSignatureFile", fields: [signatureFileId], references: [id], onDelete: SetNull)
+
+  @@index([companyId])
+  @@index([signatureFileId])
+  @@map("delivery_proofs")
+}
+
+model PickupRequest {
+  id                 String       @id @default(cuid())
+  companyId          String
+  requestNumber      String
+  name               String
+  phone              String
+  email              String?
+  pickupAddress      String
+  city               String
+  preferredDate      DateTime?
+  timeWindow         String?
+  parcelDescription  String
+  approxWeight       Decimal?     @db.Decimal(10, 3)
+  destinationCity    String
+  destinationCountry String       @db.VarChar(2)
+  status             PickupStatus @default(NEW)
+  assignedToId       String?
+  shipmentId         String?
+  notes              String?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  company    Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assignedTo User?     @relation("PickupAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  shipment   Shipment? @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, requestNumber])
+  @@index([companyId, status])
+  @@index([assignedToId])
+  @@index([shipmentId])
+  @@map("pickup_requests")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  companyId  String?
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  ip         String?
+  createdAt  DateTime @default(now())
+
+  company Company? @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  actor   User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt])
+  @@index([actorId])
+  @@map("audit_logs")
+}
