@@ -61,6 +61,7 @@ Copy `.env.example` to `.env` inside `parcelo/`:
 
 ```env
 DATABASE_URL="postgresql://courier_app:YOUR_URL_ENCODED_PASSWORD@localhost:5432/courier_cms?schema=public"
+DIRECT_URL="postgresql://courier_app:YOUR_URL_ENCODED_PASSWORD@localhost:5432/courier_cms?schema=public"
 APP_URL="http://localhost:3000"
 APP_ENCRYPTION_KEY="<32-byte-random-base64-key>"
 STORAGE_PROVIDER="local"
@@ -149,12 +150,31 @@ Public portals:
 ## Scripts
 
 - `npm run dev` — Run Next.js development server
-- `npm run build` — Build production bundle
+- `npm run build` — Generate Prisma Client and build production bundle (`prisma generate && next build`)
+- `npm run vercel-build` — Vercel deployment build (`prisma generate && prisma migrate deploy && next build`)
 - `npm run start` — Start production server
 - `npm run typecheck` — Run TypeScript compiler check (`tsc --noEmit`)
 - `npm run lint` — Run ESLint
 - `npm test` — Run Vitest unit & database integration suites
 - `npm run db:seed` — Reset and seed demo data (non-production only)
+
+---
+
+## Deployment (Vercel + Neon)
+
+Parcelo is configured (`vercel.json` pinned to `sin1` Singapore) so every deployment automatically applies pending Prisma migrations before building the Next.js bundle:
+
+1. **Database Environment Variables**:
+   - `DATABASE_URL` — **Neon pooled connection string** (hostname contains `-pooler`, e.g. `...ep-xxxx-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`). Used exclusively by the Prisma Client (`src/server/db.ts`) at application runtime.
+   - `DIRECT_URL` — **Neon direct connection string** (no `-pooler` in hostname, e.g. `...ep-xxxx.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`). Used **only** by the Prisma CLI (`directUrl` in `prisma/schema.prisma`) when running migrations.
+   - Do **not** include `&channel_binding=require` in either `DATABASE_URL` or `DIRECT_URL`.
+2. **Automatic Build-Time Migrations**:
+   - Vercel automatically runs `npm run vercel-build` (`prisma generate && prisma migrate deploy && next build`) on every deployment.
+   - `prisma migrate dev` and `prisma db push` are never used in the deployment pipeline.
+3. **Safe Failure & Rollback Behavior**:
+   - Because `prisma migrate deploy` runs before `next build`, a failed migration immediately fails the Vercel build and leaves the previous working deployment live rather than serving new code against an outdated schema.
+4. **Reviewing Destructive Migrations**:
+   - Destructive schema changes (such as `DROP COLUMN`, `DROP TABLE`, renaming columns/tables, or incompatible type changes) **must be reviewed carefully before pushing to `main`**. Because migrations apply against the live database during the build while the previous deployment is still serving traffic, use a two-step expand-and-contract approach (stop reading/writing the old column in one deploy, drop it in a follow-up deploy).
 
 ---
 
