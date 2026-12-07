@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { cache } from "react";
 import { Prisma } from "@prisma/client";
 import type { AuthContext } from "@/server/auth/context";
 import { hashPassword } from "@/server/auth/password";
@@ -387,7 +388,9 @@ export async function updateTenant(
   });
 }
 
-export async function getPublicCompanyBySlug(slug: string) {
+export const getPublicCompanyBySlug = cache(async function getPublicCompanyBySlug(
+  slug: string
+) {
   const company = await prisma.company.findUnique({
     where: { slug },
     include: {
@@ -444,4 +447,4 @@ export async function getPublicCompanyBySlug(slug: string) {
     })),
     branches: company.branches,
   };
-}
+});

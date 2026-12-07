@@ -65,6 +65,7 @@ export async function getDashboardData(
     recentEvents,
     branches,
     topDestRows,
+    branchPerfRows,
   ] = await Promise.all([
     ctx.db.shipment.count({ where: rangeWhere }),
     ctx.db.shipment.count({
@@ -146,6 +147,31 @@ export async function getDashboardData(
       ORDER BY 3 DESC
       LIMIT 6
     `,
+    prisma.$queryRaw<
+      Array<{
+        branchId: string;
+        bookings: number;
+        delivered: number;
+        revenue: number;
+        onTime: number;
+      }>
+    >`
+      SELECT
+        "originBranchId" AS "branchId",
+        COUNT(*)::int AS bookings,
+        COUNT(*) FILTER (WHERE "currentStatus" = 'DELIVERED')::int AS delivered,
+        COALESCE(SUM(CASE WHEN "currentStatus" != 'CANCELLED' THEN "totalAmount" ELSE 0 END), 0)::float8 AS revenue,
+        COUNT(*) FILTER (
+          WHERE "currentStatus" = 'DELIVERED'
+            AND ("estimatedDeliveryDate" IS NULL OR "deliveredAt" <= "estimatedDeliveryDate")
+        )::int AS "onTime"
+      FROM "shipments"
+      WHERE "companyId" = ${ctx.companyId}
+        AND "createdAt" >= ${input.dateFrom}
+        AND "createdAt" <= ${input.dateTo}
+        ${effectiveBranchId ? Prisma.sql`AND "originBranchId" = ${effectiveBranchId}` : Prisma.empty}
+      GROUP BY 1
+    `,
   ]);
 
   const statusMap = new Map<string, number>();
@@ -168,33 +194,6 @@ export async function getDashboardData(
   const outForDeliveryCount = statusMap.get("OUT_FOR_DELIVERY") ?? 0;
   const deliveredCount = statusMap.get("DELIVERED") ?? 0;
   const returnedCount = statusMap.get("RETURNED") ?? 0;
-
-  // Branch performance rows
-  const branchPerfRows = await prisma.$queryRaw<
-    Array<{
-      branchId: string;
-      bookings: number;
-      delivered: number;
-      revenue: number;
-      onTime: number;
-    }>
-  >`
-    SELECT
-      "originBranchId" AS "branchId",
-      COUNT(*)::int AS bookings,
-      COUNT(*) FILTER (WHERE "currentStatus" = 'DELIVERED')::int AS delivered,
-      COALESCE(SUM(CASE WHEN "currentStatus" != 'CANCELLED' THEN "totalAmount" ELSE 0 END), 0)::float8 AS revenue,
-      COUNT(*) FILTER (
-        WHERE "currentStatus" = 'DELIVERED'
-          AND ("estimatedDeliveryDate" IS NULL OR "deliveredAt" <= "estimatedDeliveryDate")
-      )::int AS "onTime"
-    FROM "shipments"
-    WHERE "companyId" = ${ctx.companyId}
-      AND "createdAt" >= ${input.dateFrom}
-      AND "createdAt" <= ${input.dateTo}
-      ${effectiveBranchId ? Prisma.sql`AND "originBranchId" = ${effectiveBranchId}` : Prisma.empty}
-    GROUP BY 1
-  `;
 
   const perfByBranch = new Map(branchPerfRows.map((r) => [r.branchId, r]));
 
