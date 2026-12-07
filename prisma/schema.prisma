@@ -514,6 +514,7 @@ model Shipment {
   id                    String         @id @default(cuid())
   companyId             String
   trackingNumber        String
+  idempotencyKey        String?
   scope                 ShipmentScope
   contentType           ContentType
   serviceTypeId         String
@@ -589,6 +590,7 @@ model Shipment {
   pickupRequests      PickupRequest[]
 
   @@unique([companyId, trackingNumber])
+  @@unique([companyId, idempotencyKey])
   @@index([companyId, createdAt])
   @@index([companyId, currentStatus])
   @@index([companyId, originBranchId])

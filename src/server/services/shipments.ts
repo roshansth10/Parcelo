@@ -10,7 +10,7 @@ import type {
 import type { TenantAuthContext } from "@/server/auth/context";
 import { assertPermission } from "@/server/auth/context";
 import type { TenantDbOrTx } from "@/server/tenant-db";
-import { ForbiddenError, NotFoundError, ValidationError } from "@/server/errors";
+import { AppError, ForbiddenError, NotFoundError, ValidationError } from "@/server/errors";
 import { isBranchScopedRole } from "@/server/rbac/permissions";
 import { getStatusLabel } from "@/server/rbac/workflow";
 import { addDays } from "@/lib/dates";
@@ -20,11 +20,48 @@ import {
   shipmentCreateSchema,
 } from "@/lib/validators/shipment";
 import type { z } from "zod";
-import { calculateShipmentQuote } from "./pricing";
-import { generateTrackingNumber } from "./sequences";
+import {
+  getPrismaErrorCode,
+  isTransientDbError,
+  isUniqueConstraintError,
+} from "@/server/prisma-errors";
+import {
+  calculateShipmentQuote,
+  computeChargeableWeights,
+} from "./pricing";
+import {
+  deriveSequencePeriod,
+  generateTrackingNumber,
+  nextSequence,
+} from "./sequences";
 import { writeAuditLog } from "./audit";
 
 export type ShipmentCreateInput = z.infer<typeof shipmentCreateSchema>;
+
+export interface CreateShipmentResult {
+  id: string;
+  trackingNumber: string;
+  totalAmount: number;
+  currency: string;
+  alreadyExisted?: boolean;
+}
+
+export interface CreateShipmentOptions {
+  /** Override backoff delays (ms) between transient DB retries; primarily for tests. */
+  retryDelaysMs?: readonly number[];
+}
+
+const BOOKING_TX_OPTIONS = {
+  maxWait: 10_000,
+  timeout: 20_000,
+} as const;
+
+const DEFAULT_TRANSIENT_RETRY_DELAYS_MS = [200, 500, 1000] as const;
+const MAX_TRACKING_COLLISION_RETRIES = 3;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export interface ShipmentListFilters {
   q?: string;
@@ -432,20 +469,19 @@ async function matchOrCreateCustomer(
       phoneNormalized: phoneNorm || party.phone.trim(),
       email: party.email?.trim() || null,
       emailNormalized: emailNorm,
+      addresses: {
+        create: {
+          companyId,
+          label: "Primary",
+          line1: party.address.trim(),
+          city: party.city.trim(),
+          postalCode: party.postalCode?.trim() || null,
+          country: party.country.toUpperCase(),
+          isDefault: true,
+        },
+      },
     },
-  });
-
-  await tx.customerAddress.create({
-    data: {
-      companyId,
-      customerId: created.id,
-      label: "Primary",
-      line1: party.address.trim(),
-      city: party.city.trim(),
-      postalCode: party.postalCode?.trim() || null,
-      country: party.country.toUpperCase(),
-      isDefault: true,
-    },
+    select: { id: true },
   });
 
   return created.id;
@@ -453,8 +489,9 @@ async function matchOrCreateCustomer(
 
 export async function createShipment(
   ctx: TenantAuthContext,
-  rawInput: ShipmentCreateInput
-) {
+  rawInput: ShipmentCreateInput,
+  options?: CreateShipmentOptions
+): Promise<CreateShipmentResult> {
   assertPermission(ctx, "shipment.create");
   const input = shipmentCreateSchema.parse(rawInput);
 
@@ -466,78 +503,190 @@ export async function createShipment(
     }
   }
 
-  return ctx.db.$transaction(async (tx) => {
-    const originBranch = await tx.branch.findUnique({
-      where: { id: input.originBranchId },
-    });
-    if (!originBranch || !originBranch.isActive) {
-      throw new ValidationError("Origin branch is invalid or inactive", {
-        originBranchId: ["Select an active origin branch"],
-      });
-    }
+  const idempotencyKey = input.idempotencyKey?.trim() || null;
+  const retryDelaysMs =
+    options?.retryDelaysMs ?? DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
 
-    let destinationBranchId: string | null = null;
-    if (input.destinationBranchId) {
-      const destBranch = await tx.branch.findUnique({
-        where: { id: input.destinationBranchId },
-      });
-      if (!destBranch || !destBranch.isActive) {
-        throw new ValidationError("Destination branch is invalid or inactive", {
-          destinationBranchId: ["Select an active destination branch"],
+  const { chargeableWeight } = computeChargeableWeights({
+    weight: input.weight,
+    length: input.length,
+    width: input.width,
+    height: input.height,
+    volumetricDivisor: ctx.settings.volumetricDivisor,
+  });
+
+  const senderPhoneNorm = normalizePhone(input.senderPhone);
+  const receiverPhoneNorm = normalizePhone(input.receiverPhone);
+  const senderEmailNorm = normalizeEmail(input.senderEmail);
+  const receiverEmailNorm = normalizeEmail(input.receiverEmail);
+  const partiesMightCollide =
+    !input.senderCustomerId &&
+    !input.receiverCustomerId &&
+    ctx.settings.customerMatchRule !== "NONE" &&
+    ((senderPhoneNorm.length >= 5 && senderPhoneNorm === receiverPhoneNorm) ||
+      (Boolean(senderEmailNorm) && senderEmailNorm === receiverEmailNorm));
+
+  const runBookingTransaction = (): Promise<CreateShipmentResult> =>
+    ctx.db.$transaction(async (tx) => {
+      const uniqueDocFileIds =
+        input.documents.length > 0
+          ? Array.from(new Set(input.documents.map((d) => d.fileId)))
+          : [];
+
+      // Fetch all prerequisite records + idempotency check in parallel
+      const [
+        existingShipment,
+        originBranch,
+        destBranch,
+        partner,
+        serviceType,
+        candidateRates,
+        files,
+        pickup,
+      ] = await Promise.all([
+        idempotencyKey
+          ? tx.shipment.findFirst({
+              where: { idempotencyKey },
+              select: {
+                id: true,
+                trackingNumber: true,
+                totalAmount: true,
+                currency: true,
+              },
+            })
+          : Promise.resolve(null),
+        tx.branch.findUnique({ where: { id: input.originBranchId } }),
+        input.destinationBranchId
+          ? tx.branch.findUnique({ where: { id: input.destinationBranchId } })
+          : Promise.resolve(null),
+        input.courierPartnerId
+          ? tx.courierPartner.findUnique({
+              where: { id: input.courierPartnerId },
+            })
+          : Promise.resolve(null),
+        tx.serviceType.findUnique({ where: { id: input.serviceTypeId } }),
+        tx.shippingRate.findMany({
+          where: {
+            scope: input.scope,
+            serviceTypeId: input.serviceTypeId,
+            isActive: true,
+            minWeight: { lte: chargeableWeight },
+            maxWeight: { gte: chargeableWeight },
+          },
+          orderBy: { createdAt: "desc" },
+        }),
+        uniqueDocFileIds.length > 0
+          ? tx.storedFile.findMany({
+              where: { id: { in: uniqueDocFileIds } },
+              select: { id: true },
+            })
+          : Promise.resolve([]),
+        input.pickupRequestId
+          ? tx.pickupRequest.findUnique({
+              where: { id: input.pickupRequestId },
+              select: { id: true },
+            })
+          : Promise.resolve(null),
+      ]);
+
+      // Idempotent fast-path: return the previously created shipment
+      if (existingShipment) {
+        return {
+          id: existingShipment.id,
+          trackingNumber: existingShipment.trackingNumber,
+          totalAmount: Number(existingShipment.totalAmount),
+          currency: existingShipment.currency,
+          alreadyExisted: true,
+        };
+      }
+
+      if (!originBranch || !originBranch.isActive) {
+        throw new ValidationError("Origin branch is invalid or inactive", {
+          originBranchId: ["Select an active origin branch"],
         });
       }
-      destinationBranchId = destBranch.id;
-    }
 
-    let courierPartnerId: string | null = null;
-    if (input.courierPartnerId) {
-      const partner = await tx.courierPartner.findUnique({
-        where: { id: input.courierPartnerId },
-      });
-      if (!partner || !partner.isActive) {
-        throw new ValidationError("Selected courier partner is invalid or inactive", {
-          courierPartnerId: ["Select an active courier partner"],
+      let destinationBranchId: string | null = null;
+      if (input.destinationBranchId) {
+        if (!destBranch || !destBranch.isActive) {
+          throw new ValidationError(
+            "Destination branch is invalid or inactive",
+            {
+              destinationBranchId: ["Select an active destination branch"],
+            }
+          );
+        }
+        destinationBranchId = destBranch.id;
+      }
+
+      let courierPartnerId: string | null = null;
+      if (input.courierPartnerId) {
+        if (!partner || !partner.isActive) {
+          throw new ValidationError(
+            "Selected courier partner is invalid or inactive",
+            {
+              courierPartnerId: ["Select an active courier partner"],
+            }
+          );
+        }
+        courierPartnerId = partner.id;
+      }
+
+      if (!serviceType || !serviceType.isActive) {
+        throw new ValidationError("Invalid service type", {
+          serviceTypeId: ["Select an active service type"],
         });
       }
-      courierPartnerId = partner.id;
-    }
 
-    const serviceType = await tx.serviceType.findUnique({
-      where: { id: input.serviceTypeId },
-    });
-    if (!serviceType || !serviceType.isActive) {
-      throw new ValidationError("Invalid service type", {
-        serviceTypeId: ["Select an active service type"],
-      });
-    }
-
-    // Validate all attached fileIds belong to this company
-    if (input.documents.length > 0) {
-      const fileIds = input.documents.map((d) => d.fileId);
-      const files = await tx.storedFile.findMany({
-        where: { id: { in: fileIds } },
-      });
-      if (files.length !== new Set(fileIds).size) {
+      if (uniqueDocFileIds.length > 0 && files.length !== uniqueDocFileIds.length) {
         throw new ValidationError("One or more uploaded documents are invalid");
       }
-    }
 
-    // Validate pickup request if linked
-    if (input.pickupRequestId) {
-      const pickup = await tx.pickupRequest.findUnique({
-        where: { id: input.pickupRequestId },
-      });
-      if (!pickup) {
+      if (input.pickupRequestId && !pickup) {
         throw new ValidationError("Referenced pickup request not found");
       }
-    }
 
-    // Match or create sender and receiver customers
-    const senderCustomerId = await matchOrCreateCustomer(
-      tx,
-      ctx.companyId,
-      ctx.settings.customerMatchRule,
-      {
+      // Server-side pricing computation using preloaded serviceType & rates (0 extra queries)
+      const quote = await calculateShipmentQuote({
+        db: tx,
+        settings: ctx.settings,
+        allowPriceOverride: ctx.permissions.has("shipment.price.override"),
+        preloadedServiceType: serviceType,
+        preloadedRates: candidateRates,
+        input: {
+          scope: input.scope,
+          serviceTypeId: input.serviceTypeId,
+          destinationCountry: input.destinationCountry,
+          destinationCity: input.destinationCity,
+          weight: input.weight,
+          length: input.length,
+          width: input.width,
+          height: input.height,
+          additionalCharges: input.additionalCharges,
+          discount: input.discount,
+          manualBaseCharge: input.manualBaseCharge,
+        },
+      });
+
+      const amountPaidMinor = toMinorUnits(input.amountPaid ?? 0);
+      const totalMinor = toMinorUnits(quote.totalAmount);
+      if (amountPaidMinor > totalMinor) {
+        throw new ValidationError("Amount paid cannot exceed total amount", {
+          amountPaid: ["Amount paid exceeds total shipment charge"],
+        });
+      }
+      const amountPaid = fromMinorUnits(amountPaidMinor);
+      const paymentStatus = derivePaymentStatus(amountPaid, quote.totalAmount);
+
+      if (amountPaidMinor > 0 && !input.paymentMethod) {
+        throw new ValidationError(
+          "Select a payment method when recording an initial payment",
+          { paymentMethod: ["Payment method is required"] }
+        );
+      }
+
+      const now = new Date();
+      const senderParty = {
         customerId: input.senderCustomerId || null,
         name: input.senderName,
         phone: input.senderPhone,
@@ -545,14 +694,8 @@ export async function createShipment(
         address: input.senderAddress,
         city: input.senderCity,
         country: input.senderCountry,
-      }
-    );
-
-    const receiverCustomerId = await matchOrCreateCustomer(
-      tx,
-      ctx.companyId,
-      ctx.settings.customerMatchRule,
-      {
+      };
+      const receiverParty = {
         customerId: input.receiverCustomerId || null,
         name: input.receiverName,
         phone: input.receiverPhone,
@@ -561,269 +704,377 @@ export async function createShipment(
         city: input.receiverCity,
         country: input.receiverCountry,
         postalCode: input.receiverPostalCode,
+      };
+
+      // Resolve sender/receiver customers and tracking number
+      let senderCustomerId: string;
+      let receiverCustomerId: string;
+      let trackingNumber: string;
+
+      if (partiesMightCollide) {
+        senderCustomerId = await matchOrCreateCustomer(
+          tx,
+          ctx.companyId,
+          ctx.settings.customerMatchRule,
+          senderParty
+        );
+        [receiverCustomerId, trackingNumber] = await Promise.all([
+          matchOrCreateCustomer(
+            tx,
+            ctx.companyId,
+            ctx.settings.customerMatchRule,
+            receiverParty
+          ),
+          generateTrackingNumber(
+            tx,
+            ctx.companyId,
+            ctx.settings,
+            originBranch.code,
+            now
+          ),
+        ]);
+      } else {
+        [senderCustomerId, receiverCustomerId, trackingNumber] =
+          await Promise.all([
+            matchOrCreateCustomer(
+              tx,
+              ctx.companyId,
+              ctx.settings.customerMatchRule,
+              senderParty
+            ),
+            matchOrCreateCustomer(
+              tx,
+              ctx.companyId,
+              ctx.settings.customerMatchRule,
+              receiverParty
+            ),
+            generateTrackingNumber(
+              tx,
+              ctx.companyId,
+              ctx.settings,
+              originBranch.code,
+              now
+            ),
+          ]);
       }
-    );
 
-    // Server-side pricing computation (never trust client totals)
-    const quote = await calculateShipmentQuote({
-      db: tx,
-      settings: ctx.settings,
-      allowPriceOverride: ctx.permissions.has("shipment.price.override"),
-      input: {
-        scope: input.scope,
-        serviceTypeId: input.serviceTypeId,
-        destinationCountry: input.destinationCountry,
-        destinationCity: input.destinationCity,
-        weight: input.weight,
-        length: input.length,
-        width: input.width,
-        height: input.height,
-        additionalCharges: input.additionalCharges,
-        discount: input.discount,
-        manualBaseCharge: input.manualBaseCharge,
-      },
-    });
+      const estimatedDeliveryDate = addDays(now, serviceType.estimatedDaysMax);
 
-    const amountPaidMinor = toMinorUnits(input.amountPaid ?? 0);
-    const totalMinor = toMinorUnits(quote.totalAmount);
-    if (amountPaidMinor > totalMinor) {
-      throw new ValidationError("Amount paid cannot exceed total amount", {
-        amountPaid: ["Amount paid exceeds total shipment charge"],
+      const shipment = await tx.shipment.create({
+        data: {
+          companyId: ctx.companyId,
+          trackingNumber,
+          idempotencyKey,
+          scope: input.scope,
+          contentType: input.contentType,
+          serviceTypeId: serviceType.id,
+          originBranchId: originBranch.id,
+          destinationBranchId,
+          currentBranchId: originBranch.id,
+          originCity: originBranch.city,
+          originCountry: originBranch.country,
+          destinationCity: input.destinationCity.trim(),
+          destinationCountry: input.destinationCountry.toUpperCase(),
+          senderCustomerId,
+          senderName: input.senderName.trim(),
+          senderPhone: input.senderPhone.trim(),
+          senderEmail: input.senderEmail?.trim() || null,
+          senderAddress: input.senderAddress.trim(),
+          senderCity: input.senderCity.trim(),
+          senderCountry: input.senderCountry.toUpperCase(),
+          receiverCustomerId,
+          receiverName: input.receiverName.trim(),
+          receiverPhone: input.receiverPhone.trim(),
+          receiverEmail: input.receiverEmail?.trim() || null,
+          receiverAddress: input.receiverAddress.trim(),
+          receiverCity: input.receiverCity.trim(),
+          receiverCountry: input.receiverCountry.toUpperCase(),
+          receiverPostalCode: input.receiverPostalCode?.trim() || null,
+          weight: quote.actualWeight,
+          chargeableWeight: quote.chargeableWeight,
+          length: input.length ?? null,
+          width: input.width ?? null,
+          height: input.height ?? null,
+          pieces: input.pieces,
+          declaredValue: input.declaredValue ?? null,
+          specialInstructions: input.specialInstructions?.trim() || null,
+          currency: quote.currency,
+          baseCharge: quote.baseCharge,
+          additionalChargesTotal: quote.additionalChargesTotal,
+          discount: quote.discount,
+          taxAmount: quote.taxAmount,
+          totalAmount: quote.totalAmount,
+          amountPaid,
+          paymentMethod: (input.paymentMethod as PaymentMethod | null) ?? null,
+          paymentStatus,
+          currentStatus: "BOOKED",
+          estimatedDeliveryDate,
+          courierPartnerId,
+          createdById: ctx.userId,
+        },
+        select: {
+          id: true,
+          trackingNumber: true,
+          scope: true,
+        },
       });
-    }
-    const amountPaid = fromMinorUnits(amountPaidMinor);
-    const paymentStatus = derivePaymentStatus(amountPaid, quote.totalAmount);
 
-    if (amountPaidMinor > 0 && !input.paymentMethod) {
-      throw new ValidationError(
-        "Select a payment method when recording an initial payment",
-        { paymentMethod: ["Payment method is required"] }
-      );
-    }
-
-    const now = new Date();
-    const trackingNumber = await generateTrackingNumber(
-      tx,
-      ctx.companyId,
-      ctx.settings,
-      originBranch.code,
-      now
-    );
-
-    const estimatedDeliveryDate = addDays(now, serviceType.estimatedDaysMax);
-
-    const shipment = await tx.shipment.create({
-      data: {
-        companyId: ctx.companyId,
-        trackingNumber,
-        scope: input.scope,
-        contentType: input.contentType,
-        serviceTypeId: serviceType.id,
-        originBranchId: originBranch.id,
-        destinationBranchId,
-        currentBranchId: originBranch.id,
-        originCity: originBranch.city,
-        originCountry: originBranch.country,
-        destinationCity: input.destinationCity.trim(),
-        destinationCountry: input.destinationCountry.toUpperCase(),
-        senderCustomerId,
-        senderName: input.senderName.trim(),
-        senderPhone: input.senderPhone.trim(),
-        senderEmail: input.senderEmail?.trim() || null,
-        senderAddress: input.senderAddress.trim(),
-        senderCity: input.senderCity.trim(),
-        senderCountry: input.senderCountry.toUpperCase(),
-        receiverCustomerId,
-        receiverName: input.receiverName.trim(),
-        receiverPhone: input.receiverPhone.trim(),
-        receiverEmail: input.receiverEmail?.trim() || null,
-        receiverAddress: input.receiverAddress.trim(),
-        receiverCity: input.receiverCity.trim(),
-        receiverCountry: input.receiverCountry.toUpperCase(),
-        receiverPostalCode: input.receiverPostalCode?.trim() || null,
-        weight: quote.actualWeight,
-        chargeableWeight: quote.chargeableWeight,
-        length: input.length ?? null,
-        width: input.width ?? null,
-        height: input.height ?? null,
-        pieces: input.pieces,
-        declaredValue: input.declaredValue ?? null,
-        specialInstructions: input.specialInstructions?.trim() || null,
-        currency: quote.currency,
-        baseCharge: quote.baseCharge,
-        additionalChargesTotal: quote.additionalChargesTotal,
-        discount: quote.discount,
-        taxAmount: quote.taxAmount,
-        totalAmount: quote.totalAmount,
-        amountPaid,
-        paymentMethod: (input.paymentMethod as PaymentMethod | null) ?? null,
-        paymentStatus,
-        currentStatus: "BOOKED",
-        estimatedDeliveryDate,
-        courierPartnerId,
-        createdById: ctx.userId,
-      },
-    });
-
-    // Charges breakdown
-    const chargeRows: Prisma.ShipmentChargeCreateManyInput[] = [
-      {
-        companyId: ctx.companyId,
-        shipmentId: shipment.id,
-        type: "BASE",
-        label: quote.matchedRateName
-          ? `Base Freight (${quote.matchedRateName})`
-          : "Base Freight (Manual)",
-        amount: quote.baseCharge,
-      },
-    ];
-    if (quote.handlingFee > 0) {
-      chargeRows.push({
-        companyId: ctx.companyId,
-        shipmentId: shipment.id,
-        type: "HANDLING",
-        label: `${serviceType.name} Handling Fee`,
-        amount: quote.handlingFee,
-      });
-    }
-    for (const ch of input.additionalCharges) {
-      if (ch.amount > 0) {
+      // Charges breakdown
+      const chargeRows: Prisma.ShipmentChargeCreateManyInput[] = [
+        {
+          companyId: ctx.companyId,
+          shipmentId: shipment.id,
+          type: "BASE",
+          label: quote.matchedRateName
+            ? `Base Freight (${quote.matchedRateName})`
+            : "Base Freight (Manual)",
+          amount: quote.baseCharge,
+        },
+      ];
+      if (quote.handlingFee > 0) {
         chargeRows.push({
           companyId: ctx.companyId,
           shipmentId: shipment.id,
-          type: ch.type,
-          label: ch.label.trim(),
-          amount: ch.amount,
+          type: "HANDLING",
+          label: `${serviceType.name} Handling Fee`,
+          amount: quote.handlingFee,
         });
       }
-    }
-    await tx.shipmentCharge.createMany({ data: chargeRows });
+      for (const ch of input.additionalCharges) {
+        if (ch.amount > 0) {
+          chargeRows.push({
+            companyId: ctx.companyId,
+            shipmentId: shipment.id,
+            type: ch.type,
+            label: ch.label.trim(),
+            amount: ch.amount,
+          });
+        }
+      }
 
-    // Items
-    if (input.items.length > 0) {
-      await tx.shipmentItem.createMany({
-        data: input.items.map((item) => ({
+      // Execute all independent post-shipment inserts inside the same transaction
+      const postWrites: Array<Promise<unknown>> = [
+        tx.shipmentCharge.createMany({ data: chargeRows }),
+        tx.shipmentEvent.create({
+          data: {
+            companyId: ctx.companyId,
+            shipmentId: shipment.id,
+            status: "BOOKED",
+            location: `${originBranch.name}, ${originBranch.city}`,
+            branchId: originBranch.id,
+            remarks: "Shipment booked",
+            isPublic: true,
+            createdById: ctx.userId,
+          },
+        }),
+        writeAuditLog(tx, {
           companyId: ctx.companyId,
-          shipmentId: shipment.id,
-          description: item.description.trim(),
-          quantity: item.quantity,
-          unitValue: item.unitValue,
-          hsCode: item.hsCode?.trim() || null,
-          originCountry: item.originCountry?.toUpperCase() || null,
-          weight: item.weight ?? null,
-        })),
-      });
-    }
+          actorId: ctx.userId,
+          action: "shipment.created",
+          entityType: "Shipment",
+          entityId: shipment.id,
+          metadata: {
+            trackingNumber: shipment.trackingNumber,
+            scope: shipment.scope,
+            totalAmount: quote.totalAmount,
+          },
+        }),
+      ];
 
-    // Customs declaration (international)
-    if (
-      input.scope === "INTERNATIONAL" &&
-      input.customsPurpose &&
-      input.customsContentsDescription
-    ) {
-      await tx.customsDeclaration.create({
-        data: {
-          companyId: ctx.companyId,
-          shipmentId: shipment.id,
-          purpose: input.customsPurpose,
-          contentsDescription: input.customsContentsDescription.trim(),
-          declaredValue: input.declaredValue ?? 0,
-          currency: quote.currency,
-          incoterm: input.customsIncoterm?.trim() || null,
-        },
-      });
-    }
+      if (input.items.length > 0) {
+        postWrites.push(
+          tx.shipmentItem.createMany({
+            data: input.items.map((item) => ({
+              companyId: ctx.companyId,
+              shipmentId: shipment.id,
+              description: item.description.trim(),
+              quantity: item.quantity,
+              unitValue: item.unitValue,
+              hsCode: item.hsCode?.trim() || null,
+              originCountry: item.originCountry?.toUpperCase() || null,
+              weight: item.weight ?? null,
+            })),
+          })
+        );
+      }
 
-    // Partner reference if partner or AWB supplied
-    if (courierPartnerId) {
-      await tx.partnerTrackingReference.create({
-        data: {
-          companyId: ctx.companyId,
-          shipmentId: shipment.id,
-          partnerId: courierPartnerId,
-          awbNumber: input.awbNumber?.trim() || null,
-        },
-      });
-    }
+      if (
+        input.scope === "INTERNATIONAL" &&
+        input.customsPurpose &&
+        input.customsContentsDescription
+      ) {
+        postWrites.push(
+          tx.customsDeclaration.create({
+            data: {
+              companyId: ctx.companyId,
+              shipmentId: shipment.id,
+              purpose: input.customsPurpose,
+              contentsDescription: input.customsContentsDescription.trim(),
+              declaredValue: input.declaredValue ?? 0,
+              currency: quote.currency,
+              incoterm: input.customsIncoterm?.trim() || null,
+            },
+          })
+        );
+      }
 
-    // Documents
-    if (input.documents.length > 0) {
-      await tx.shipmentDocument.createMany({
-        data: input.documents.map((doc) => ({
-          companyId: ctx.companyId,
-          shipmentId: shipment.id,
-          fileId: doc.fileId,
-          type: doc.type,
-          uploadedById: ctx.userId,
-        })),
-      });
-      await tx.storedFile.updateMany({
-        where: { id: { in: input.documents.map((d) => d.fileId) } },
-        data: { attachedAt: now },
-      });
-    }
+      if (courierPartnerId) {
+        postWrites.push(
+          tx.partnerTrackingReference.create({
+            data: {
+              companyId: ctx.companyId,
+              shipmentId: shipment.id,
+              partnerId: courierPartnerId,
+              awbNumber: input.awbNumber?.trim() || null,
+            },
+          })
+        );
+      }
 
-    // Payment record if paid > 0
-    if (amountPaidMinor > 0 && input.paymentMethod) {
-      await tx.payment.create({
-        data: {
-          companyId: ctx.companyId,
-          shipmentId: shipment.id,
-          amount: amountPaid,
-          method: input.paymentMethod,
-          reference: input.paymentReference?.trim() || null,
-          receivedById: ctx.userId,
-          receivedAt: now,
-          notes: "Initial booking payment",
-        },
-      });
-    }
+      if (input.documents.length > 0) {
+        postWrites.push(
+          tx.shipmentDocument.createMany({
+            data: input.documents.map((doc) => ({
+              companyId: ctx.companyId,
+              shipmentId: shipment.id,
+              fileId: doc.fileId,
+              type: doc.type,
+              uploadedById: ctx.userId,
+            })),
+          }),
+          tx.storedFile.updateMany({
+            where: { id: { in: uniqueDocFileIds } },
+            data: { attachedAt: now },
+          })
+        );
+      }
 
-    // Initial BOOKED event
-    await tx.shipmentEvent.create({
-      data: {
-        companyId: ctx.companyId,
-        shipmentId: shipment.id,
-        status: "BOOKED",
-        location: `${originBranch.name}, ${originBranch.city}`,
-        branchId: originBranch.id,
-        remarks: "Shipment booked",
-        isPublic: true,
-        createdById: ctx.userId,
-      },
-    });
+      if (amountPaidMinor > 0 && input.paymentMethod) {
+        postWrites.push(
+          tx.payment.create({
+            data: {
+              companyId: ctx.companyId,
+              shipmentId: shipment.id,
+              amount: amountPaid,
+              method: input.paymentMethod,
+              reference: input.paymentReference?.trim() || null,
+              receivedById: ctx.userId,
+              receivedAt: now,
+              notes: "Initial booking payment",
+            },
+          })
+        );
+      }
 
-    // Link pickup request if provided
-    if (input.pickupRequestId) {
-      await tx.pickupRequest.update({
-        where: { id: input.pickupRequestId },
-        data: {
-          status: "COMPLETED",
-          shipmentId: shipment.id,
-        },
-      });
-    }
+      if (input.pickupRequestId) {
+        postWrites.push(
+          tx.pickupRequest.update({
+            where: { id: input.pickupRequestId },
+            data: {
+              status: "COMPLETED",
+              shipmentId: shipment.id,
+            },
+          })
+        );
+      }
 
-    await writeAuditLog(tx, {
-      companyId: ctx.companyId,
-      actorId: ctx.userId,
-      action: "shipment.created",
-      entityType: "Shipment",
-      entityId: shipment.id,
-      metadata: {
+      await Promise.all(postWrites);
+
+      return {
+        id: shipment.id,
         trackingNumber: shipment.trackingNumber,
-        scope: shipment.scope,
         totalAmount: quote.totalAmount,
-      },
-    });
+        currency: quote.currency,
+        alreadyExisted: false,
+      };
+    }, BOOKING_TX_OPTIONS);
 
-    return {
-      id: shipment.id,
-      trackingNumber: shipment.trackingNumber,
-      totalAmount: quote.totalAmount,
-      currency: quote.currency,
-    };
-  });
+  let transientAttempt = 0;
+  let trackingCollisionAttempt = 0;
+
+  while (true) {
+    try {
+      return await runBookingTransaction();
+    } catch (err) {
+      // Concurrent double-submit with the same idempotencyKey: return existing shipment
+      if (idempotencyKey && isUniqueConstraintError(err, "idempotencyKey")) {
+        const existing = await ctx.db.shipment.findFirst({
+          where: { idempotencyKey },
+          select: {
+            id: true,
+            trackingNumber: true,
+            totalAmount: true,
+            currency: true,
+          },
+        });
+        if (existing) {
+          return {
+            id: existing.id,
+            trackingNumber: existing.trackingNumber,
+            totalAmount: Number(existing.totalAmount),
+            currency: existing.currency,
+            alreadyExisted: true,
+          };
+        }
+      }
+
+      // Unique-constraint race on trackingNumber: advance sequence past collision and retry
+      if (
+        isUniqueConstraintError(err, "trackingNumber") &&
+        trackingCollisionAttempt < MAX_TRACKING_COLLISION_RETRIES
+      ) {
+        trackingCollisionAttempt += 1;
+        console.warn(
+          "[createShipment] Tracking number collision, advancing sequence and retrying",
+          {
+            attempt: trackingCollisionAttempt,
+            companyId: ctx.companyId,
+          }
+        );
+        await nextSequence(
+          ctx.db,
+          ctx.companyId,
+          "TRACKING",
+          deriveSequencePeriod(ctx.settings.trackingFormat, new Date())
+        );
+        continue;
+      }
+
+      // Safe retry on transient DB connection errors (P1001, P1002, P1008, P1017)
+      if (
+        isTransientDbError(err) &&
+        transientAttempt < retryDelaysMs.length
+      ) {
+        const delayMs = retryDelaysMs[transientAttempt] ?? 0;
+        transientAttempt += 1;
+        console.warn(
+          "[createShipment] Transient DB connection error on booking write; retrying",
+          {
+            attempt: transientAttempt,
+            maxRetries: retryDelaysMs.length,
+            code: getPrismaErrorCode(err),
+            delayMs,
+            companyId: ctx.companyId,
+            idempotencyKey,
+          }
+        );
+        if (delayMs > 0) {
+          await sleep(delayMs);
+        }
+        continue;
+      }
+
+      if (!(err instanceof AppError)) {
+        console.error("[createShipment] Booking write failed", {
+          code: getPrismaErrorCode(err),
+          companyId: ctx.companyId,
+          idempotencyKey,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+      throw err;
+    }
+  }
 }
 
 export async function updateShipment(

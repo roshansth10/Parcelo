@@ -50,6 +50,14 @@ export const shipmentQuoteSchema = z.object({
 });
 
 export const shipmentCreateSchema = z.object({
+  idempotencyKey: z
+    .string()
+    .trim()
+    .min(8, "Invalid idempotency key")
+    .max(128, "Invalid idempotency key")
+    .optional()
+    .nullable()
+    .or(z.literal("")),
   scope: z.enum(["DOMESTIC", "INTERNATIONAL"]),
   contentType: z.enum(["DOCUMENT", "PARCEL"]),
   serviceTypeId: z.string().min(1, "Service type is required"),

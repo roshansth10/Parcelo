@@ -182,6 +182,7 @@ export function AppSidebar({
       <SidebarHeader className="border-b border-sidebar-border p-3">
         <Link
           href="/dashboard"
+          prefetch
           className="flex items-center gap-2.5 overflow-hidden rounded-md px-1 py-1"
         >
           {logoFileId ? (

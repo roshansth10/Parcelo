@@ -2,6 +2,7 @@ import * as React from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { getSession } from "@/server/auth/context";
 import { getPublicCompanyBySlug } from "@/server/services/companies";
 import { buildBrandCssVariables } from "@/lib/brand-style";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,16 @@ export default async function PublicPortalLayout(props: {
     company.brandSecondary
   );
 
+  // Signed-in staff of this same tenant jump straight to the staff dashboard.
+  // Anonymous visitors, customers, other tenants' users and agents keep the
+  // public portal home, so nobody ever hits a login redirect from the logo.
+  const session = await getSession();
+  const isTenantStaff =
+    session !== null &&
+    session.companyId === company.id &&
+    session.permissions.has("dashboard.view");
+  const logoHref = isTenantStaff ? "/dashboard" : `/c/${company.slug}`;
+
   const initials = company.name
     .split(" ")
     .map((w) => w[0])
@@ -57,7 +68,8 @@ export default async function PublicPortalLayout(props: {
       <header className="sticky top-0 z-20 border-b border-border bg-card/95 backdrop-blur-xs">
         <div className="mx-auto flex h-15 max-w-5xl items-center justify-between gap-4 px-4">
           <Link
-            href={`/c/${company.slug}`}
+            href={logoHref}
+            prefetch
             className="flex items-center gap-2.5"
           >
             {company.logoFileId ? (

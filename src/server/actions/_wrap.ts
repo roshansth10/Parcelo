@@ -1,5 +1,10 @@
 import { ZodError, type ZodTypeAny, type z } from "zod";
 import { AppError } from "@/server/errors";
+import {
+  classifyPrismaError,
+  getPrismaErrorCode,
+  getPrismaErrorMeta,
+} from "@/server/prisma-errors";
 
 export type ActionResult<T> =
   | { ok: true; data: T }
@@ -50,11 +55,33 @@ export async function runAction<T>(
         fieldErrors: err.fieldErrors,
       };
     }
-    console.error("[ServerAction Error]", err);
+
+    const prismaCode = getPrismaErrorCode(err);
+    const prismaMeta = getPrismaErrorMeta(err);
+    console.error("[ServerAction Error]", {
+      name: err instanceof Error ? err.name : typeof err,
+      code: prismaCode,
+      meta: prismaMeta,
+      message: err instanceof Error ? err.message : String(err),
+      stack: err instanceof Error ? err.stack : undefined,
+    });
+
+    const classified = classifyPrismaError(err);
+    if (classified) {
+      return {
+        ok: false,
+        error: classified.message,
+        code: classified.code,
+      };
+    }
+
     return {
       ok: false,
-      error: "An unexpected error occurred. Please try again.",
-      code: "INTERNAL_ERROR",
+      error:
+        err instanceof Error && err.message
+          ? `Request failed: ${err.message}`
+          : "An unexpected server error occurred. Please try again.",
+      code: prismaCode ?? "INTERNAL_ERROR",
     };
   }
 }

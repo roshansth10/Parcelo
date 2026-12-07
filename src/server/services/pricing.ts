@@ -54,6 +54,35 @@ export interface QuoteResultDTO {
   usedOverride: boolean;
 }
 
+export function computeChargeableWeights(params: {
+  weight: number;
+  length?: number | null;
+  width?: number | null;
+  height?: number | null;
+  volumetricDivisor: number;
+}): {
+  actualWeight: number;
+  volumetricWeight: number;
+  chargeableWeight: number;
+} {
+  const actualWeight = Number(params.weight);
+  let volumetricWeight = 0;
+  if (params.length && params.width && params.height) {
+    volumetricWeight = Number(
+      (
+        (Number(params.length) *
+          Number(params.width) *
+          Number(params.height)) /
+        params.volumetricDivisor
+      ).toFixed(3)
+    );
+  }
+  const chargeableWeight = Number(
+    Math.max(actualWeight, volumetricWeight).toFixed(3)
+  );
+  return { actualWeight, volumetricWeight, chargeableWeight };
+}
+
 export async function calculateShipmentQuote(params: {
   db: TenantDbOrTx;
   settings: Pick<
@@ -62,12 +91,39 @@ export async function calculateShipmentQuote(params: {
   >;
   allowPriceOverride: boolean;
   input: QuoteInput;
+  preloadedServiceType?: {
+    id: string;
+    name: string;
+    scope: ShipmentScope;
+    handlingFee: unknown;
+    isActive: boolean;
+  } | null;
+  preloadedRates?: Array<{
+    id: string;
+    name: string;
+    destinationCountry: string | null;
+    destinationCity: string | null;
+    minWeight: unknown;
+    baseCharge: unknown;
+    perKgCharge: unknown;
+    minCharge: unknown;
+  }>;
 }): Promise<QuoteResultDTO> {
-  const { db, settings, allowPriceOverride, input } = params;
+  const {
+    db,
+    settings,
+    allowPriceOverride,
+    input,
+    preloadedServiceType,
+    preloadedRates,
+  } = params;
 
-  const serviceType = await db.serviceType.findUnique({
-    where: { id: input.serviceTypeId },
-  });
+  const serviceType =
+    preloadedServiceType !== undefined
+      ? preloadedServiceType
+      : await db.serviceType.findUnique({
+          where: { id: input.serviceTypeId },
+        });
   if (!serviceType || !serviceType.isActive) {
     throw new ValidationError("Selected service type is invalid or inactive", {
       serviceTypeId: ["Select an active service type"],
@@ -80,31 +136,29 @@ export async function calculateShipmentQuote(params: {
     );
   }
 
-  const actualWeight = Number(input.weight);
-  let volumetricWeight = 0;
-  if (input.length && input.width && input.height) {
-    volumetricWeight = Number(
-      (
-        (Number(input.length) * Number(input.width) * Number(input.height)) /
-        settings.volumetricDivisor
-      ).toFixed(3)
-    );
-  }
-  const chargeableWeight = Number(
-    Math.max(actualWeight, volumetricWeight).toFixed(3)
-  );
+  const { actualWeight, volumetricWeight, chargeableWeight } =
+    computeChargeableWeights({
+      weight: input.weight,
+      length: input.length,
+      width: input.width,
+      height: input.height,
+      volumetricDivisor: settings.volumetricDivisor,
+    });
 
   // Find candidate active rates for scope & serviceType covering chargeableWeight
-  const rates = await db.shippingRate.findMany({
-    where: {
-      scope: input.scope,
-      serviceTypeId: input.serviceTypeId,
-      isActive: true,
-      minWeight: { lte: chargeableWeight },
-      maxWeight: { gte: chargeableWeight },
-    },
-    orderBy: { createdAt: "desc" },
-  });
+  const rates =
+    preloadedRates !== undefined
+      ? preloadedRates
+      : await db.shippingRate.findMany({
+          where: {
+            scope: input.scope,
+            serviceTypeId: input.serviceTypeId,
+            isActive: true,
+            minWeight: { lte: chargeableWeight },
+            maxWeight: { gte: chargeableWeight },
+          },
+          orderBy: { createdAt: "desc" },
+        });
 
   const destCountry = input.destinationCountry.trim().toUpperCase();
   const destCity = input.destinationCity.trim().toLowerCase();
