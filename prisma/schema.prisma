@@ -569,6 +569,7 @@ model Shipment {
   paymentMethod         PaymentMethod?
   paymentStatus         PaymentStatus               @default(UNPAID)
   onlinePaymentStatus   ShipmentOnlinePaymentStatus @default(UNPAID)
+  bookingConfirmation   BookingConfirmation         @default(CONFIRMED)
   currentStatus         ShipmentStatus              @default(BOOKED)
   estimatedDeliveryDate DateTime?
   deliveredAt           DateTime?
@@ -608,6 +609,7 @@ model Shipment {
   @@index([companyId, currentStatus])
   @@index([companyId, paymentStatus])
   @@index([companyId, onlinePaymentStatus])
+  @@index([companyId, bookingConfirmation])
   @@index([companyId, originBranchId])
   @@index([companyId, destinationBranchId])
   @@index([companyId, currentBranchId])
@@ -1215,6 +1217,12 @@ enum ShipmentOnlinePaymentStatus {
   REFUNDED
 }
 
+enum BookingConfirmation {
+  CONFIRMED
+  PENDING_PAYMENT
+  EXPIRED
+}
+
 model GatewayPayment {
   id                String               @id @default(cuid())
   companyId         String
@@ -1276,13 +1284,15 @@ model GatewayPaymentEvent {
 }
 
 model TenantPaymentSettings {
-  id                    String             @id @default(cuid())
-  companyId             String             @unique
-  mode                  PaymentGatewayMode @default(SANDBOX)
-  khaltiEnabled         Boolean            @default(false)
-  esewaEnabled          Boolean            @default(false)
-  bankTransferEnabled   Boolean            @default(false)
-  khaltiSecretEncrypted String?
+  id                          String             @id @default(cuid())
+  companyId                   String             @unique
+  mode                        PaymentGatewayMode @default(SANDBOX)
+  khaltiEnabled               Boolean            @default(false)
+  esewaEnabled                Boolean            @default(false)
+  bankTransferEnabled         Boolean            @default(false)
+  requirePaymentBeforeConfirm Boolean            @default(false)
+  pendingPaymentExpiryMinutes Int                @default(60)
+  khaltiSecretEncrypted       String?
   esewaProductCode      String?
   esewaSecretEncrypted  String?
   paymentLinkTtlHours   Int                @default(168)
