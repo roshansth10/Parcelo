@@ -34,6 +34,11 @@ export const TENANT_MODELS = new Set<string>([
   "DeliveryProof",
   "PickupRequest",
   "AuditLog",
+  "GatewayPayment",
+  "GatewayPaymentEvent",
+  "TenantPaymentSettings",
+  "BankAccount",
+  "BankTransferProof",
 ]);
 
 function assertNoCrossTenantWhere(

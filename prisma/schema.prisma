@@ -258,6 +258,11 @@ model Company {
   deliveryProofs            DeliveryProof[]
   pickupRequests            PickupRequest[]
   auditLogs                 AuditLog[]
+  gatewayPayments           GatewayPayment[]
+  gatewayPaymentEvents      GatewayPaymentEvent[]
+  paymentSettings           TenantPaymentSettings?
+  bankAccounts              BankAccount[]
+  bankTransferProofs        BankTransferProof[]
 
   @@map("companies")
 }
@@ -333,8 +338,12 @@ model User {
   agentAssignments    DeliveryAssignment[] @relation("DeliveryAgentUser")
   assignedDeliveries  DeliveryAssignment[] @relation("DeliveryAssignedBy")
   assignedPickups     PickupRequest[]      @relation("PickupAssignedTo")
-  recordedExpenses    Expense[]
-  auditLogs           AuditLog[]
+  recordedExpenses         Expense[]
+  auditLogs                AuditLog[]
+  initiatedGatewayPayments GatewayPayment[]      @relation("GatewayPaymentInitiatedBy")
+  verifiedGatewayPayments  GatewayPayment[]      @relation("GatewayPaymentVerifiedBy")
+  gatewayPaymentEvents     GatewayPaymentEvent[] @relation("GatewayPaymentEventActor")
+  reviewedBankProofs       BankTransferProof[]   @relation("BankProofReviewedBy")
 
   @@index([companyId, role])
   @@index([branchId])
@@ -461,6 +470,7 @@ model Customer {
 
   @@index([companyId, phoneNormalized])
   @@index([companyId, emailNormalized])
+  @@index([companyId, createdAt])
   @@index([companyId])
   @@map("customers")
 }
@@ -557,8 +567,9 @@ model Shipment {
   totalAmount           Decimal        @db.Decimal(12, 2)
   amountPaid            Decimal        @default(0) @db.Decimal(12, 2)
   paymentMethod         PaymentMethod?
-  paymentStatus         PaymentStatus  @default(UNPAID)
-  currentStatus         ShipmentStatus @default(BOOKED)
+  paymentStatus         PaymentStatus               @default(UNPAID)
+  onlinePaymentStatus   ShipmentOnlinePaymentStatus @default(UNPAID)
+  currentStatus         ShipmentStatus              @default(BOOKED)
   estimatedDeliveryDate DateTime?
   deliveredAt           DateTime?
   cancelledAt           DateTime?
@@ -589,11 +600,14 @@ model Shipment {
   handovers           Handover[]
   deliveryAssignments DeliveryAssignment[]
   pickupRequests      PickupRequest[]
+  gatewayPayments     GatewayPayment[]
 
   @@unique([companyId, trackingNumber])
   @@unique([companyId, idempotencyKey])
   @@index([companyId, createdAt])
   @@index([companyId, currentStatus])
+  @@index([companyId, paymentStatus])
+  @@index([companyId, onlinePaymentStatus])
   @@index([companyId, originBranchId])
   @@index([companyId, destinationBranchId])
   @@index([companyId, currentBranchId])
@@ -686,7 +700,8 @@ model StoredFile {
   shipmentDocuments ShipmentDocument[]
   logoForSettings   CompanySettings[]  @relation("CompanyLogoFile")
   faviconForSettings CompanySettings[] @relation("CompanyFaviconFile")
-  podSignatures     DeliveryProof[]    @relation("PodSignatureFile")
+  podSignatures      DeliveryProof[]   @relation("PodSignatureFile")
+  bankAccountQrs     BankAccount[]     @relation("BankAccountQrFile")
 
   @@index([companyId])
   @@index([uploadedById])
@@ -1131,6 +1146,7 @@ model PickupRequest {
 
   @@unique([companyId, requestNumber])
   @@index([companyId, status])
+  @@index([companyId, createdAt])
   @@index([assignedToId])
   @@index([shipmentId])
   @@map("pickup_requests")
@@ -1153,4 +1169,179 @@ model AuditLog {
   @@index([companyId, createdAt])
   @@index([actorId])
   @@map("audit_logs")
+}
+
+// ============================================================================
+// PART 2: NEPAL ONLINE & BANK TRANSFER PAYMENTS (ADDITIVE)
+// ============================================================================
+
+enum GatewayPaymentMethod {
+  ESEWA
+  KHALTI
+  BANK_TRANSFER
+}
+
+enum GatewayPaymentStatus {
+  PENDING
+  AWAITING_VERIFICATION
+  PAID
+  FAILED
+  CANCELLED
+  EXPIRED
+  REFUNDED
+}
+
+enum PaymentGatewayMode {
+  SANDBOX
+  LIVE
+}
+
+enum SupportedNepalBank {
+  NABIL_BANK
+  GLOBAL_IME_BANK
+}
+
+enum BankTransferProofStatus {
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+enum ShipmentOnlinePaymentStatus {
+  UNPAID
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+model GatewayPayment {
+  id                String               @id @default(cuid())
+  companyId         String
+  shipmentId        String
+  method            GatewayPaymentMethod
+  status            GatewayPaymentStatus @default(PENDING)
+  amountPaisa       Int
+  currency          String               @default("NPR") @db.VarChar(3)
+  transactionUuid   String               @unique
+  providerRef       String?
+  pidx              String?              @unique
+  paymentUrl        String?
+  expiresAt         DateTime?
+  idempotencyKey    String               @unique
+  paidShipmentLock  String?              @unique
+  receiptNumber     String?
+  paidAt            DateTime?
+  initiatedByUserId String?
+  verifiedByUserId  String?
+  failureReason     String?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  company     Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipment    Shipment              @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  initiatedBy User?                 @relation("GatewayPaymentInitiatedBy", fields: [initiatedByUserId], references: [id], onDelete: SetNull)
+  verifiedBy  User?                 @relation("GatewayPaymentVerifiedBy", fields: [verifiedByUserId], references: [id], onDelete: SetNull)
+  events      GatewayPaymentEvent[]
+  bankProof   BankTransferProof?
+
+  @@index([companyId, status, createdAt])
+  @@index([companyId, createdAt])
+  @@index([companyId, shipmentId])
+  @@index([status, createdAt])
+  @@index([initiatedByUserId])
+  @@index([verifiedByUserId])
+  @@map("gateway_payments")
+}
+
+model GatewayPaymentEvent {
+  id         String                @id @default(cuid())
+  companyId  String
+  paymentId  String
+  eventType  String
+  fromStatus GatewayPaymentStatus?
+  toStatus   GatewayPaymentStatus?
+  actorId    String?
+  payload    Json
+  createdAt  DateTime              @default(now())
+
+  company Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  payment GatewayPayment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  actor   User?          @relation("GatewayPaymentEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt])
+  @@index([paymentId, createdAt])
+  @@index([actorId])
+  @@map("gateway_payment_events")
+}
+
+model TenantPaymentSettings {
+  id                    String             @id @default(cuid())
+  companyId             String             @unique
+  mode                  PaymentGatewayMode @default(SANDBOX)
+  khaltiEnabled         Boolean            @default(false)
+  esewaEnabled          Boolean            @default(false)
+  bankTransferEnabled   Boolean            @default(false)
+  khaltiSecretEncrypted String?
+  esewaProductCode      String?
+  esewaSecretEncrypted  String?
+  paymentLinkTtlHours   Int                @default(168)
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@map("tenant_payment_settings")
+}
+
+model BankAccount {
+  id            String              @id @default(cuid())
+  companyId     String
+  bank          SupportedNepalBank
+  accountName   String
+  accountNumber String
+  branch        String
+  qrFileId      String?
+  isActive      Boolean             @default(true)
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  company Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  qrFile  StoredFile?         @relation("BankAccountQrFile", fields: [qrFileId], references: [id], onDelete: SetNull)
+  proofs  BankTransferProof[]
+
+  @@index([companyId, isActive])
+  @@index([qrFileId])
+  @@map("bank_accounts")
+}
+
+model BankTransferProof {
+  id               String                  @id @default(cuid())
+  companyId        String
+  paymentId        String                  @unique
+  bankAccountId    String
+  depositorName    String
+  bankReferenceNo  String
+  amountPaisa      Int
+  depositDate      DateTime
+  slipStorageKey   String
+  slipOriginalName String
+  slipMimeType     String
+  slipSize         Int
+  status           BankTransferProofStatus @default(SUBMITTED)
+  reviewedById     String?
+  reviewedAt       DateTime?
+  reviewNote       String?
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+
+  company     Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  payment     GatewayPayment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  bankAccount BankAccount    @relation(fields: [bankAccountId], references: [id], onDelete: Restrict)
+  reviewedBy  User?          @relation("BankProofReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([companyId, status, createdAt])
+  @@index([bankAccountId])
+  @@index([reviewedById])
+  @@map("bank_transfer_proofs")
 }

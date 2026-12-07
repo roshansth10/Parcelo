@@ -172,6 +172,11 @@ export async function buildTestTenant(prefix: string): Promise<TestTenant> {
 /** Deletes every row of a throw-away tenant in FK-safe order. */
 export async function cleanupTestTenant(companyId: string): Promise<void> {
   const where = { companyId };
+  await prisma.bankTransferProof.deleteMany({ where });
+  await prisma.gatewayPaymentEvent.deleteMany({ where });
+  await prisma.gatewayPayment.deleteMany({ where });
+  await prisma.bankAccount.deleteMany({ where });
+  await prisma.tenantPaymentSettings.deleteMany({ where });
   await prisma.auditLog.deleteMany({ where });
   await prisma.pickupRequest.deleteMany({ where });
   await prisma.handover.deleteMany({ where });

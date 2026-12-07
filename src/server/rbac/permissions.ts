@@ -27,6 +27,7 @@ export const PERMISSIONS = [
   "settings.view",
   "settings.manage",
   "finance.view",
+  "payment.verify",
   "audit.view",
   "platform.manage",
 ] as const;
@@ -64,6 +65,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   "settings.view": "View settings",
   "settings.manage": "Modify company settings & branding",
   "finance.view": "View revenue & payment figures",
+  "payment.verify": "Verify & approve customer payments",
   "audit.view": "View audit logs",
   "platform.manage": "Manage SaaS platform tenants",
 };
@@ -93,6 +95,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "pickup.view",
     "pickup.manage",
     "finance.view",
+    "payment.verify",
   ],
   BOOKING_STAFF: [
     "dashboard.view",
@@ -123,6 +126,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   ACCOUNTANT: [
     "dashboard.view",
     "finance.view",
+    "payment.verify",
     "shipment.view",
     "shipment.export",
     "customer.view",
