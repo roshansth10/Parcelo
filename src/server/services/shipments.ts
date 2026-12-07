@@ -4,6 +4,7 @@ import type {
   PaymentMethod,
   PaymentStatus,
   Prisma,
+  ShipmentOnlinePaymentStatus,
   ShipmentScope,
   ShipmentStatus,
 } from "@prisma/client";
@@ -101,6 +102,7 @@ export interface ShipmentListItemDTO {
   totalAmount: number;
   amountPaid: number;
   paymentStatus: PaymentStatus;
+  onlinePaymentStatus: ShipmentOnlinePaymentStatus;
   currentStatus: ShipmentStatus;
   statusLabel: string;
   originBranchId: string;
@@ -322,6 +324,7 @@ export async function listShipments(
     totalAmount: Number(r.totalAmount),
     amountPaid: Number(r.amountPaid),
     paymentStatus: r.paymentStatus,
+    onlinePaymentStatus: r.onlinePaymentStatus,
     currentStatus: r.currentStatus,
     statusLabel: getStatusLabel(ctx.settings.statusWorkflow, r.currentStatus),
     originBranchId: r.originBranchId,
@@ -392,6 +395,7 @@ export async function getShipmentExportRows(
     totalAmount: Number(r.totalAmount),
     amountPaid: Number(r.amountPaid),
     paymentStatus: r.paymentStatus,
+    onlinePaymentStatus: r.onlinePaymentStatus,
     currentStatus: r.currentStatus,
     statusLabel: getStatusLabel(ctx.settings.statusWorkflow, r.currentStatus),
     originBranchId: r.originBranchId,
@@ -1448,6 +1452,7 @@ export async function getShipmentById(
     amountPaid: Number(shipment.amountPaid),
     paymentMethod: shipment.paymentMethod,
     paymentStatus: shipment.paymentStatus,
+    onlinePaymentStatus: shipment.onlinePaymentStatus,
     currentStatus: shipment.currentStatus,
     statusLabel: getStatusLabel(
       ctx.settings.statusWorkflow,

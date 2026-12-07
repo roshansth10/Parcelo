@@ -60,11 +60,17 @@ const CODE_TONE_MAP: Record<string, StatusTone> = {
   RETURNED: "amber",
   CANCELLED: "gray",
 
-  // PaymentStatus
+  // PaymentStatus & GatewayPaymentStatus
   PAID: "green",
   PARTIAL: "amber",
+  PENDING: "amber",
+  AWAITING_VERIFICATION: "indigo",
   UNPAID: "red",
+  EXPIRED: "gray",
   REFUNDED: "gray",
+  SUBMITTED: "amber",
+  APPROVED: "green",
+  REJECTED: "red",
 
   // ManifestStatus
   DRAFT: "neutral",
@@ -103,8 +109,14 @@ const DEFAULT_LABELS: Record<string, string> = {
   CANCELLED: "Cancelled",
   PAID: "Paid",
   PARTIAL: "Partial",
+  PENDING: "Pending Payment",
+  AWAITING_VERIFICATION: "Awaiting Verification",
   UNPAID: "Unpaid",
+  EXPIRED: "Expired",
   REFUNDED: "Refunded",
+  SUBMITTED: "Submitted",
+  APPROVED: "Approved",
+  REJECTED: "Rejected",
   DRAFT: "Draft",
   ASSIGNED: "Assigned",
   FAILED: "Failed",

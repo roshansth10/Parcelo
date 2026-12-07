@@ -19,6 +19,8 @@ import {
 import { toast } from "sonner";
 import type { ShipmentStatus } from "@prisma/client";
 import type { getShipmentById } from "@/server/services/shipments";
+import type { CheckoutPaymentOptionsDTO } from "@/server/services/payments";
+import { PaymentCheckoutPanel } from "@/components/payments/payment-checkout-panel";
 import { updateShipmentStatusAction } from "@/server/actions/shipments";
 import { recordPartnerReferenceAction } from "@/server/actions/partners";
 import { buildExternalTrackingUrl } from "@/lib/format";
@@ -59,6 +61,7 @@ type ShipmentDetail = Awaited<ReturnType<typeof getShipmentById>>;
 
 interface ShipmentDetailClientProps {
   shipment: ShipmentDetail;
+  paymentOptions?: CheckoutPaymentOptionsDTO | null;
   justCreated: boolean;
   nextStatuses: Array<{ value: ShipmentStatus; label: string }>;
   canUpdateStatus: boolean;
@@ -75,6 +78,7 @@ interface ShipmentDetailClientProps {
 
 export function ShipmentDetailClient({
   shipment,
+  paymentOptions,
   justCreated,
   nextStatuses,
   canUpdateStatus,
@@ -240,6 +244,14 @@ export function ShipmentDetailClient({
             <StatusBadge
               status={shipment.currentStatus}
               label={shipment.statusLabel}
+            />
+            <StatusBadge
+              status={
+                shipment.paymentStatus === "UNPAID" &&
+                shipment.onlinePaymentStatus === "PENDING"
+                  ? "PENDING"
+                  : shipment.paymentStatus
+              }
             />
           </div>
         }
@@ -512,6 +524,12 @@ export function ShipmentDetailClient({
               </CardContent>
             </Card>
           </div>
+
+          <PaymentCheckoutPanel
+            initialOptions={paymentOptions}
+            shipmentId={shipment.id}
+            compact
+          />
         </TabsContent>
 
         {/* TIMELINE */}

@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import {
   Building2,
   CalendarClock,
+  CreditCard,
   Globe,
   Handshake,
   LayoutDashboard,
@@ -94,6 +95,12 @@ const NAV_GROUPS: NavGroup[] = [
         href: "/delivery",
         icon: MapPin,
         permission: "delivery.view",
+      },
+      {
+        title: "Payments",
+        href: "/payments",
+        icon: CreditCard,
+        permission: "finance.view",
       },
     ],
   },

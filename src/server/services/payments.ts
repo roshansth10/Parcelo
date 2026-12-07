@@ -568,6 +568,49 @@ export async function finalizeGatewayPaymentPaid(params: {
           }
 
           const now = new Date();
+          // Atomic conditional claim guarantees at most one concurrent callback
+          // transitions this payment row (and via paidShipmentLock, this shipment) to PAID.
+          const claimed = await tx.gatewayPayment.updateMany({
+            where: {
+              id: payment.id,
+              companyId: payment.companyId,
+              status: { not: "PAID" },
+            },
+            data: {
+              status: "PAID",
+              paidShipmentLock: payment.shipmentId,
+              paidAt: now,
+              providerRef: params.providerRef ?? payment.providerRef,
+              verifiedByUserId:
+                params.verifiedByUserId ?? payment.verifiedByUserId,
+              failureReason: null,
+            },
+          });
+
+          if (claimed.count === 0) {
+            const winner = await tx.gatewayPayment.findFirstOrThrow({
+              where: {
+                companyId: payment.companyId,
+                OR: [
+                  { id: payment.id },
+                  { paidShipmentLock: payment.shipmentId },
+                ],
+                status: "PAID",
+              },
+              orderBy: { paidAt: "asc" },
+            });
+            return {
+              paymentId: winner.id,
+              status: "PAID" as const,
+              receiptNumber:
+                winner.receiptNumber ??
+                `RCP-${winner.id.slice(-8).toUpperCase()}`,
+              paidAt: (winner.paidAt ?? winner.updatedAt).toISOString(),
+              amountPaisa: winner.amountPaisa,
+              alreadyPaid: true,
+            };
+          }
+
           const receiptFormat = "RCP-{YY}{MM}-{SEQ:6}";
           const period = deriveSequencePeriod(receiptFormat, now);
           const seq = await nextSequence(
@@ -583,16 +626,7 @@ export async function finalizeGatewayPaymentPaid(params: {
 
           const updatedPayment = await tx.gatewayPayment.update({
             where: { id: payment.id },
-            data: {
-              status: "PAID",
-              paidShipmentLock: payment.shipmentId,
-              receiptNumber,
-              paidAt: now,
-              providerRef: params.providerRef ?? payment.providerRef,
-              verifiedByUserId:
-                params.verifiedByUserId ?? payment.verifiedByUserId,
-              failureReason: null,
-            },
+            data: { receiptNumber },
           });
 
           const totalPaisa = toMinorUnits(Number(payment.shipment.totalAmount));

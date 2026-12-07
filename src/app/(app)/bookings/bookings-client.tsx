@@ -253,12 +253,24 @@ export function BookingsClient({
                     <TableCell>
                       <StatusBadge status={r.status} />
                       {r.shipmentId && r.shipmentTrackingNumber ? (
-                        <Link
-                          href={`/shipments/${r.shipmentId}`}
-                          className="mt-1 block font-mono text-[11px] text-[var(--brand-secondary)] hover:underline"
-                        >
-                          {r.shipmentTrackingNumber}
-                        </Link>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <Link
+                            href={`/shipments/${r.shipmentId}`}
+                            className="font-mono text-[11px] text-[var(--brand-secondary)] hover:underline"
+                          >
+                            {r.shipmentTrackingNumber}
+                          </Link>
+                          {r.shipmentPaymentStatus ? (
+                            <StatusBadge
+                              status={
+                                r.shipmentPaymentStatus === "UNPAID" &&
+                                r.shipmentOnlinePaymentStatus === "PENDING"
+                                  ? "PENDING"
+                                  : r.shipmentPaymentStatus
+                              }
+                            />
+                          ) : null}
+                        </div>
                       ) : null}
                     </TableCell>
                     <TableCell className="text-right">

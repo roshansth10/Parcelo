@@ -180,7 +180,16 @@ export function ShipmentsTable({
       key: "paymentStatus",
       header: "Payment",
       sortKey: "paymentStatus",
-      cell: (row) => <StatusBadge status={row.paymentStatus} />,
+      cell: (row) => (
+        <StatusBadge
+          status={
+            row.paymentStatus === "UNPAID" &&
+            row.onlinePaymentStatus === "PENDING"
+              ? "PENDING"
+              : row.paymentStatus
+          }
+        />
+      ),
     },
     {
       key: "currentStatus",

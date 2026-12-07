@@ -35,7 +35,14 @@ export async function listPickupRequests(
     take: 100,
     include: {
       assignedTo: { select: { id: true, name: true } },
-      shipment: { select: { id: true, trackingNumber: true } },
+      shipment: {
+        select: {
+          id: true,
+          trackingNumber: true,
+          paymentStatus: true,
+          onlinePaymentStatus: true,
+        },
+      },
     },
   });
 
@@ -58,6 +65,8 @@ export async function listPickupRequests(
     assignedToName: r.assignedTo?.name ?? null,
     shipmentId: r.shipmentId,
     shipmentTrackingNumber: r.shipment?.trackingNumber ?? null,
+    shipmentPaymentStatus: r.shipment?.paymentStatus ?? null,
+    shipmentOnlinePaymentStatus: r.shipment?.onlinePaymentStatus ?? null,
     notes: r.notes,
     createdAt: r.createdAt.toISOString(),
   }));

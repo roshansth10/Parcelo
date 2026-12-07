@@ -287,10 +287,19 @@ export function DashboardClient({
         />
         {data.canViewFinance && data.stats.totalRevenue !== null ? (
           <StatCard
-            label="Total Revenue"
+            label="Paid Revenue"
             value={formatMoney(data.stats.totalRevenue, data.currency)}
-            hint="Excludes cancelled bookings"
+            hint="Confirmed PAID payments only"
             icon={DollarSign}
+            mono
+          />
+        ) : null}
+        {data.canViewFinance && data.stats.outstandingRevenue !== null ? (
+          <StatCard
+            label="Outstanding / Unpaid"
+            value={formatMoney(data.stats.outstandingRevenue, data.currency)}
+            hint="Unpaid & pending balances"
+            icon={Clock}
             mono
           />
         ) : null}
@@ -324,6 +333,7 @@ export function DashboardClient({
                     <TableHead className="pl-4">Tracking #</TableHead>
                     <TableHead>Receiver</TableHead>
                     <TableHead>Destination</TableHead>
+                    <TableHead>Payment</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="pr-4 text-right">Amount</TableHead>
                   </TableRow>
@@ -344,6 +354,16 @@ export function DashboardClient({
                       </TableCell>
                       <TableCell>
                         {s.destinationCity}, {s.destinationCountry}
+                      </TableCell>
+                      <TableCell>
+                        <StatusBadge
+                          status={
+                            s.paymentStatus === "UNPAID" &&
+                            s.onlinePaymentStatus === "PENDING"
+                              ? "PENDING"
+                              : s.paymentStatus
+                          }
+                        />
                       </TableCell>
                       <TableCell>
                         <StatusBadge

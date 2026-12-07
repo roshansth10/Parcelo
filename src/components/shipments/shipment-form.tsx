@@ -35,6 +35,7 @@ import {
   FileUploader,
   type UploadedFileItem,
 } from "@/components/app/file-uploader";
+import { PaymentCheckoutPanel } from "@/components/payments/payment-checkout-panel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -517,87 +518,94 @@ export function ShipmentForm({
 
   if (bookedResult) {
     return (
-      <Card className="mx-auto max-w-2xl border-emerald-500/30 shadow-xs">
-        <CardContent className="space-y-6 p-6 sm:p-8">
-          <div className="flex items-start gap-4">
-            <div className="flex size-11 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600">
-              <CheckCircle2 className="size-6" />
-            </div>
-            <div className="space-y-1">
-              <h2 className="text-lg font-semibold text-foreground">
-                Shipment booked successfully
-              </h2>
-              <p className="text-sm text-muted-foreground">
-                The booking, initial tracking event, and billing records have
-                been saved.
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-border bg-muted/40 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                  Tracking Number
-                </p>
-                <p className="mt-1 font-mono text-2xl font-bold tracking-tight text-foreground">
-                  {bookedResult.trackingNumber}
+      <div className="mx-auto max-w-2xl space-y-5">
+        <Card className="border-emerald-500/30 shadow-xs">
+          <CardContent className="space-y-6 p-6 sm:p-8">
+            <div className="flex items-start gap-4">
+              <div className="flex size-11 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600">
+                <CheckCircle2 className="size-6" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-lg font-semibold text-foreground">
+                  Shipment booked successfully
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  The booking, initial tracking event, and billing records have
+                  been saved. You can collect payment below or skip to leave it
+                  unpaid.
                 </p>
               </div>
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/40 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                    Tracking Number
+                  </p>
+                  <p className="mt-1 font-mono text-2xl font-bold tracking-tight text-foreground">
+                    {bookedResult.trackingNumber}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    handleCopyTracking(bookedResult.trackingNumber)
+                  }
+                >
+                  <Copy className="mr-1.5 size-3.5" />
+                  Copy
+                </Button>
+              </div>
+              <div className="mt-3 flex items-center justify-between border-t border-border pt-3 text-sm">
+                <span className="text-muted-foreground">Total Charge</span>
+                <span className="font-mono font-semibold text-foreground tabular-nums">
+                  {formatMoney(bookedResult.totalAmount, bookedResult.currency)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5">
+              <Button asChild>
+                <Link href={`/shipments/${bookedResult.id}`} prefetch>
+                  View Shipment Details
+                  <ArrowRight className="ml-1.5 size-4" />
+                </Link>
+              </Button>
+              <Button asChild variant="outline">
+                <Link
+                  href={`/print/shipments/${bookedResult.id}/receipt`}
+                  target="_blank"
+                >
+                  <Printer className="mr-1.5 size-4" />
+                  Print Receipt
+                </Link>
+              </Button>
+              <Button asChild variant="outline">
+                <Link
+                  href={`/print/shipments/${bookedResult.id}/label`}
+                  target="_blank"
+                >
+                  <Printer className="mr-1.5 size-4" />
+                  Print Label
+                </Link>
+              </Button>
               <Button
                 type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => handleCopyTracking(bookedResult.trackingNumber)}
+                variant="secondary"
+                onClick={handleBookAnother}
               >
-                <Copy className="mr-1.5 size-3.5" />
-                Copy
+                <Plus className="mr-1.5 size-4" />
+                Book Another Shipment
               </Button>
             </div>
-            <div className="mt-3 flex items-center justify-between border-t border-border pt-3 text-sm">
-              <span className="text-muted-foreground">Total Charge</span>
-              <span className="font-mono font-semibold text-foreground tabular-nums">
-                {formatMoney(bookedResult.totalAmount, bookedResult.currency)}
-              </span>
-            </div>
-          </div>
+          </CardContent>
+        </Card>
 
-          <div className="flex flex-wrap gap-2.5">
-            <Button asChild>
-              <Link href={`/shipments/${bookedResult.id}`} prefetch>
-                View Shipment Details
-                <ArrowRight className="ml-1.5 size-4" />
-              </Link>
-            </Button>
-            <Button asChild variant="outline">
-              <Link
-                href={`/print/shipments/${bookedResult.id}/receipt`}
-                target="_blank"
-              >
-                <Printer className="mr-1.5 size-4" />
-                Print Receipt
-              </Link>
-            </Button>
-            <Button asChild variant="outline">
-              <Link
-                href={`/print/shipments/${bookedResult.id}/label`}
-                target="_blank"
-              >
-                <Printer className="mr-1.5 size-4" />
-                Print Label
-              </Link>
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={handleBookAnother}
-            >
-              <Plus className="mr-1.5 size-4" />
-              Book Another Shipment
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+        <PaymentCheckoutPanel shipmentId={bookedResult.id} compact />
+      </div>
     );
   }
 

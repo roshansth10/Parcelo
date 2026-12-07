@@ -62,6 +62,11 @@ import type {
   listOwnSessions,
   listServiceTypes,
 } from "@/server/services/settings";
+import type {
+  AdminPaymentSettingsDTO,
+  BankAccountDTO,
+} from "@/server/services/payments";
+import { PaymentSettingsTabs } from "@/components/payments/payment-settings-tabs";
 
 type SessionRow = Awaited<ReturnType<typeof listOwnSessions>>[number];
 type ServiceRow = Awaited<ReturnType<typeof listServiceTypes>>[number];
@@ -72,6 +77,8 @@ export function SettingsClient({
   profile,
   sessions,
   serviceTypes,
+  paymentSettings,
+  bankAccounts,
   timezones,
   canViewSettings,
   canManageSettings,
@@ -81,6 +88,8 @@ export function SettingsClient({
   profile: { name: string; email: string; phone: string };
   sessions: SessionRow[];
   serviceTypes: ServiceRow[];
+  paymentSettings: AdminPaymentSettingsDTO;
+  bankAccounts: BankAccountDTO[];
   timezones: string[];
   canViewSettings: boolean;
   canManageSettings: boolean;
@@ -382,6 +391,8 @@ export function SettingsClient({
               <TabsTrigger value="operations">Operations</TabsTrigger>
               <TabsTrigger value="services">Service Types</TabsTrigger>
               <TabsTrigger value="workflow">Workflow</TabsTrigger>
+              <TabsTrigger value="payments">Payments</TabsTrigger>
+              <TabsTrigger value="bank-accounts">Bank Accounts</TabsTrigger>
             </>
           ) : null}
           <TabsTrigger value="profile">Profile & Theme</TabsTrigger>
@@ -1056,6 +1067,12 @@ export function SettingsClient({
                 </div>
               ) : null}
             </TabsContent>
+
+            <PaymentSettingsTabs
+              paymentSettings={paymentSettings}
+              bankAccounts={bankAccounts}
+              canManageSettings={canManageSettings}
+            />
           </>
         ) : null}
 

@@ -1,5 +1,9 @@
 import { requireStaff } from "@/server/auth/context";
 import { listOwnSessions, listServiceTypes } from "@/server/services/settings";
+import {
+  getPaymentSettingsForAdmin,
+  listTenantBankAccounts,
+} from "@/server/services/payments";
 import { prisma } from "@/server/db";
 import { SettingsClient } from "./settings-client";
 
@@ -12,14 +16,27 @@ export default async function SettingsPage() {
   const canViewSettings = ctx.permissions.has("settings.view");
   const canManageSettings = ctx.permissions.has("settings.manage");
 
-  const [userRecord, sessions, serviceTypes] = await Promise.all([
-    prisma.user.findUnique({
-      where: { id: ctx.userId },
-      select: { name: true, email: true, phone: true },
-    }),
-    listOwnSessions(ctx),
-    canViewSettings ? listServiceTypes(ctx) : Promise.resolve([]),
-  ]);
+  const [userRecord, sessions, serviceTypes, paymentSettings, bankAccounts] =
+    await Promise.all([
+      prisma.user.findUnique({
+        where: { id: ctx.userId },
+        select: { name: true, email: true, phone: true },
+      }),
+      listOwnSessions(ctx),
+      canViewSettings ? listServiceTypes(ctx) : Promise.resolve([]),
+      canViewSettings
+        ? getPaymentSettingsForAdmin(ctx)
+        : Promise.resolve({
+            mode: "SANDBOX" as const,
+            khaltiEnabled: false,
+            bankTransferEnabled: false,
+            hasKhaltiSecretInDb: false,
+            hasKhaltiSecretInEnv: false,
+            khaltiSecretMasked: "",
+            paymentLinkTtlHours: 168,
+          }),
+      canViewSettings ? listTenantBankAccounts(ctx) : Promise.resolve([]),
+    ]);
 
   let timezones: string[] = ["UTC", "Asia/Kathmandu", "Australia/Sydney"];
   try {
@@ -39,6 +56,8 @@ export default async function SettingsPage() {
       }}
       sessions={sessions}
       serviceTypes={serviceTypes}
+      paymentSettings={paymentSettings}
+      bankAccounts={bankAccounts}
       timezones={timezones}
       canViewSettings={canViewSettings}
       canManageSettings={canManageSettings}

@@ -59,7 +59,6 @@ export async function getDashboardData(
     statusCounts,
     scopeCounts,
     paymentCounts,
-    revenueAgg,
     trendRows,
     recentShipments,
     recentEvents,
@@ -87,19 +86,13 @@ export async function getDashboardData(
       _count: { _all: true },
       _sum: { totalAmount: true, amountPaid: true },
     }),
-    canViewFinance
-      ? ctx.db.shipment.aggregate({
-          where: { ...rangeWhere, currentStatus: { not: "CANCELLED" } },
-          _sum: { totalAmount: true },
-        })
-      : Promise.resolve({ _sum: { totalAmount: null } }),
     prisma.$queryRaw<
       Array<{ bucket: Date; shipments: number; revenue: number }>
     >`
       SELECT
         date_trunc(${truncUnit}, ("createdAt" AT TIME ZONE 'UTC') AT TIME ZONE ${tz}) AS bucket,
         COUNT(*)::int AS shipments,
-        COALESCE(SUM(CASE WHEN "currentStatus" != 'CANCELLED' THEN "totalAmount" ELSE 0 END), 0)::float8 AS revenue
+        COALESCE(SUM(CASE WHEN "currentStatus" != 'CANCELLED' AND "paymentStatus" = 'PAID' THEN "amountPaid" ELSE 0 END), 0)::float8 AS revenue
       FROM "shipments"
       WHERE "companyId" = ${ctx.companyId}
         AND "createdAt" >= ${input.dateFrom}
@@ -160,7 +153,7 @@ export async function getDashboardData(
         "originBranchId" AS "branchId",
         COUNT(*)::int AS bookings,
         COUNT(*) FILTER (WHERE "currentStatus" = 'DELIVERED')::int AS delivered,
-        COALESCE(SUM(CASE WHEN "currentStatus" != 'CANCELLED' THEN "totalAmount" ELSE 0 END), 0)::float8 AS revenue,
+        COALESCE(SUM(CASE WHEN "currentStatus" != 'CANCELLED' AND "paymentStatus" = 'PAID' THEN "amountPaid" ELSE 0 END), 0)::float8 AS revenue,
         COUNT(*) FILTER (
           WHERE "currentStatus" = 'DELIVERED'
             AND ("estimatedDeliveryDate" IS NULL OR "deliveredAt" <= "estimatedDeliveryDate")
@@ -197,6 +190,22 @@ export async function getDashboardData(
 
   const perfByBranch = new Map(branchPerfRows.map((r) => [r.branchId, r]));
 
+  // Revenue counts ONLY PAID shipments; unpaid/partial remaining balances are tracked separately
+  let paidRevenueTotal = 0;
+  let outstandingTotal = 0;
+  for (const row of paymentCounts) {
+    const sumTotal = Number(row._sum.totalAmount ?? 0);
+    const sumPaid = Number(row._sum.amountPaid ?? 0);
+    if (row.paymentStatus === "PAID") {
+      paidRevenueTotal += sumPaid;
+    } else if (
+      row.paymentStatus === "UNPAID" ||
+      row.paymentStatus === "PARTIAL"
+    ) {
+      outstandingTotal += Math.max(0, sumTotal - sumPaid);
+    }
+  }
+
   return {
     canViewFinance,
     effectiveBranchId,
@@ -210,7 +219,10 @@ export async function getDashboardData(
       delivered: deliveredCount,
       returned: returnedCount,
       totalRevenue: canViewFinance
-        ? Number(revenueAgg._sum.totalAmount ?? 0)
+        ? Number(paidRevenueTotal.toFixed(2))
+        : null,
+      outstandingRevenue: canViewFinance
+        ? Number(outstandingTotal.toFixed(2))
         : null,
     },
     volumeTrend: trendRows.map((r) => ({
@@ -245,6 +257,8 @@ export async function getDashboardData(
       originBranchName: s.originBranch.name,
       currentStatus: s.currentStatus,
       statusLabel: getStatusLabel(ctx.settings.statusWorkflow, s.currentStatus),
+      paymentStatus: s.paymentStatus,
+      onlinePaymentStatus: s.onlinePaymentStatus,
       totalAmount: Number(s.totalAmount),
       currency: s.currency,
       createdAt: s.createdAt.toISOString(),

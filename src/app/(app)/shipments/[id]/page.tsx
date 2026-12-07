@@ -2,6 +2,7 @@ import { requirePermission } from "@/server/auth/context";
 import { getAllowedTargetStatusesForRole } from "@/server/rbac/status-rules";
 import { getStatusLabel } from "@/server/rbac/workflow";
 import { getShipmentById } from "@/server/services/shipments";
+import { getStaffShipmentPaymentContext } from "@/server/services/payments";
 import { ShipmentDetailClient } from "./shipment-detail-client";
 
 export const metadata = {
@@ -16,7 +17,7 @@ export default async function ShipmentDetailPage(props: {
   const { id } = await props.params;
   const sp = await props.searchParams;
 
-  const [shipment, partners, branches] = await Promise.all([
+  const [shipment, partners, branches, paymentOptions] = await Promise.all([
     getShipmentById(ctx, id),
     ctx.db.courierPartner.findMany({
       where: { isActive: true },
@@ -28,6 +29,7 @@ export default async function ShipmentDetailPage(props: {
       orderBy: { name: "asc" },
       select: { id: true, name: true, city: true },
     }),
+    getStaffShipmentPaymentContext(ctx, id).catch(() => null),
   ]);
 
   const currentNode = ctx.settings.statusWorkflow[shipment.currentStatus];
@@ -50,6 +52,7 @@ export default async function ShipmentDetailPage(props: {
   return (
     <ShipmentDetailClient
       shipment={shipment}
+      paymentOptions={paymentOptions}
       justCreated={sp.created === "1"}
       nextStatuses={nextStatuses}
       canUpdateStatus={ctx.permissions.has("shipment.status.update")}
