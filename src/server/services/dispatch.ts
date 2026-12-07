@@ -54,6 +54,7 @@ export async function listDispatchBoard(ctx: TenantAuthContext) {
     ctx.db.shipment.findMany({
       where: {
         currentStatus: "READY_FOR_DISPATCH",
+        bookingConfirmation: "CONFIRMED",
         ...branchFilter,
         manifestItems: {
           none: {

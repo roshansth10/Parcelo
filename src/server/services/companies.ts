@@ -196,7 +196,7 @@ export async function getPlatformMetrics(ctx: AuthContext) {
       prisma.company.count(),
       prisma.company.count({ where: { status: "ACTIVE" } }),
       prisma.user.count({ where: { role: { not: "SUPER_ADMIN" } } }),
-      prisma.shipment.count(),
+      prisma.shipment.count({ where: { bookingConfirmation: "CONFIRMED" } }),
     ]);
 
   return {
@@ -218,7 +218,9 @@ export async function listCompanies(ctx: AuthContext) {
         select: {
           users: true,
           branches: true,
-          shipments: true,
+          shipments: {
+            where: { bookingConfirmation: "CONFIRMED" },
+          },
         },
       },
     },

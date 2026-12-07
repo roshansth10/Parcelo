@@ -195,9 +195,17 @@ export function ShipmentsTable({
       key: "currentStatus",
       header: "Status",
       sortKey: "currentStatus",
-      cell: (row) => (
-        <StatusBadge status={row.currentStatus} label={row.statusLabel} />
-      ),
+      cell: (row) => {
+        if (
+          row.bookingConfirmation !== "CONFIRMED" &&
+          row.currentStatus !== "CANCELLED"
+        ) {
+          return <StatusBadge status={row.bookingConfirmation} />;
+        }
+        return (
+          <StatusBadge status={row.currentStatus} label={row.statusLabel} />
+        );
+      },
     },
     {
       key: "branch",

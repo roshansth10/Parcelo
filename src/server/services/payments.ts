@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import type {
   BankTransferProofStatus,
+  BookingConfirmation,
   GatewayPaymentMethod,
   GatewayPaymentStatus,
   PaymentGatewayMode,
@@ -117,6 +118,8 @@ export interface ResolvedTenantPaymentConfig {
   mode: PaymentGatewayMode;
   khaltiEnabled: boolean;
   bankTransferEnabled: boolean;
+  requirePaymentBeforeConfirm: boolean;
+  pendingPaymentExpiryMinutes: number;
   khaltiSecretKey: string | null;
   hasKhaltiSecretInDb: boolean;
   hasKhaltiSecretInEnv: boolean;
@@ -153,6 +156,8 @@ export async function resolveTenantPaymentConfig(
     mode,
     khaltiEnabled,
     bankTransferEnabled,
+    requirePaymentBeforeConfirm: row?.requirePaymentBeforeConfirm ?? false,
+    pendingPaymentExpiryMinutes: row?.pendingPaymentExpiryMinutes ?? 60,
     khaltiSecretKey: effectiveKhaltiSecret,
     hasKhaltiSecretInDb: Boolean(dbKhaltiSecret),
     hasKhaltiSecretInEnv: Boolean(envKhaltiSecret),
@@ -165,6 +170,8 @@ export interface AdminPaymentSettingsDTO {
   mode: PaymentGatewayMode;
   khaltiEnabled: boolean;
   bankTransferEnabled: boolean;
+  requirePaymentBeforeConfirm: boolean;
+  pendingPaymentExpiryMinutes: number;
   hasKhaltiSecretInDb: boolean;
   hasKhaltiSecretInEnv: boolean;
   khaltiSecretMasked: string;
@@ -193,6 +200,8 @@ export async function getPaymentSettingsForAdmin(
       ? row.khaltiEnabled
       : Boolean(resolved.hasKhaltiSecretInEnv),
     bankTransferEnabled: resolved.bankTransferEnabled,
+    requirePaymentBeforeConfirm: resolved.requirePaymentBeforeConfirm,
+    pendingPaymentExpiryMinutes: resolved.pendingPaymentExpiryMinutes,
     hasKhaltiSecretInDb: resolved.hasKhaltiSecretInDb,
     hasKhaltiSecretInEnv: resolved.hasKhaltiSecretInEnv,
     khaltiSecretMasked: resolved.khaltiSecretMasked,
@@ -202,7 +211,7 @@ export async function getPaymentSettingsForAdmin(
 
 export async function updateTenantPaymentSettings(
   ctx: TenantAuthContext,
-  rawInput: z.infer<typeof paymentSettingsUpdateSchema>
+  rawInput: z.input<typeof paymentSettingsUpdateSchema>
 ): Promise<AdminPaymentSettingsDTO> {
   assertPermission(ctx, "settings.manage");
   const input = paymentSettingsUpdateSchema.parse(rawInput);
@@ -226,6 +235,12 @@ export async function updateTenantPaymentSettings(
       { khaltiSecretKey: ["Khalti secret key is required when enabled"] }
     );
   }
+  if (input.requirePaymentBeforeConfirm && (!input.khaltiEnabled || !hasAnySecret)) {
+    throw new ValidationError(
+      "Enable and configure Khalti before requiring online payment prior to booking confirmation.",
+      { khaltiEnabled: ["Khalti must be enabled for pay-first bookings"] }
+    );
+  }
 
   await prisma.tenantPaymentSettings.upsert({
     where: { companyId: ctx.companyId },
@@ -234,6 +249,8 @@ export async function updateTenantPaymentSettings(
       mode: input.mode,
       khaltiEnabled: input.khaltiEnabled,
       bankTransferEnabled: input.bankTransferEnabled,
+      requirePaymentBeforeConfirm: input.requirePaymentBeforeConfirm,
+      pendingPaymentExpiryMinutes: input.pendingPaymentExpiryMinutes,
       khaltiSecretEncrypted: nextEncrypted,
       paymentLinkTtlHours: input.paymentLinkTtlHours,
     },
@@ -241,6 +258,8 @@ export async function updateTenantPaymentSettings(
       mode: input.mode,
       khaltiEnabled: input.khaltiEnabled,
       bankTransferEnabled: input.bankTransferEnabled,
+      requirePaymentBeforeConfirm: input.requirePaymentBeforeConfirm,
+      pendingPaymentExpiryMinutes: input.pendingPaymentExpiryMinutes,
       khaltiSecretEncrypted: nextEncrypted,
       paymentLinkTtlHours: input.paymentLinkTtlHours,
     },
@@ -256,6 +275,8 @@ export async function updateTenantPaymentSettings(
       mode: input.mode,
       khaltiEnabled: input.khaltiEnabled,
       bankTransferEnabled: input.bankTransferEnabled,
+      requirePaymentBeforeConfirm: input.requirePaymentBeforeConfirm,
+      pendingPaymentExpiryMinutes: input.pendingPaymentExpiryMinutes,
       updatedSecret: Boolean(input.khaltiSecretKey?.trim()),
       clearedSecret: Boolean(input.clearKhaltiSecret),
     },
@@ -462,9 +483,15 @@ function assertShipmentPayableInNpr(shipment: {
   currentStatus: string;
   paymentStatus: string;
   onlinePaymentStatus: ShipmentOnlinePaymentStatus;
+  bookingConfirmation?: BookingConfirmation;
 }): number {
   if (shipment.currentStatus === "CANCELLED") {
     throw new ValidationError("Cannot process payment for a cancelled shipment.");
+  }
+  if (shipment.bookingConfirmation === "EXPIRED") {
+    throw new ValidationError(
+      "This booking has expired before payment was completed. Please create a new shipment booking."
+    );
   }
   if (shipment.currency.toUpperCase() !== "NPR") {
     throw new ValidationError(
@@ -518,6 +545,7 @@ export async function finalizeGatewayPaymentPaid(params: {
                   currency: true,
                   paymentStatus: true,
                   onlinePaymentStatus: true,
+                  bookingConfirmation: true,
                   senderEmail: true,
                   senderPhone: true,
                 },
@@ -642,6 +670,7 @@ export async function finalizeGatewayPaymentPaid(params: {
           await tx.shipment.update({
             where: { id: payment.shipmentId },
             data: {
+              bookingConfirmation: "CONFIRMED",
               onlinePaymentStatus: "PAID",
               paymentStatus: isFull ? "PAID" : "PARTIAL",
               amountPaid: fromMinorUnits(nextPaidPaisa),
@@ -666,6 +695,9 @@ export async function finalizeGatewayPaymentPaid(params: {
                 amountPaisa: payment.amountPaisa,
                 method: payment.method,
                 providerRef: params.providerRef ?? payment.providerRef,
+                previousBookingConfirmation:
+                  payment.shipment.bookingConfirmation,
+                bookingConfirmation: "CONFIRMED",
                 ...(params.eventMeta ?? {}),
               }),
             },
@@ -1376,7 +1408,7 @@ export async function reconcilePendingPaymentsForShipment(
 }
 
 export async function reconcileStalePendingPayments(
-  options?: { batchSize?: number; minAgeMinutes?: number },
+  options?: { batchSize?: number; minAgeMinutes?: number; now?: Date },
   fetchFn?: FetchLike
 ): Promise<{
   scanned: number;
@@ -1384,10 +1416,13 @@ export async function reconcileStalePendingPayments(
   expiredOrCancelled: number;
   stillPending: number;
   errors: number;
+  expiredBookings: number;
+  confirmedBookings: number;
 }> {
+  const nowDate = options?.now ?? new Date();
   const batchSize = Math.min(100, Math.max(1, options?.batchSize ?? 40));
   const minAgeMs = (options?.minAgeMinutes ?? 5) * 60 * 1000;
-  const cutoff = new Date(Date.now() - minAgeMs);
+  const cutoff = new Date(nowDate.getTime() - minAgeMs);
 
   const stale = await prisma.gatewayPayment.findMany({
     where: {
@@ -1420,12 +1455,126 @@ export async function reconcileStalePendingPayments(
     }
   }
 
+  // Expire unconfirmed PENDING_PAYMENT bookings past tenant expiry window,
+  // FIRST re-checking any PENDING Khalti payment so completed transactions are never wrongly expired.
+  const pendingBookings = await prisma.shipment.findMany({
+    where: {
+      bookingConfirmation: "PENDING_PAYMENT",
+      currentStatus: { not: "CANCELLED" },
+    },
+    orderBy: { createdAt: "asc" },
+    take: batchSize,
+    include: {
+      company: {
+        select: {
+          paymentSettings: { select: { pendingPaymentExpiryMinutes: true } },
+        },
+      },
+      gatewayPayments: {
+        where: { method: "KHALTI", status: "PENDING" },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, pidx: true },
+      },
+    },
+  });
+
+  let expiredBookings = 0;
+  let confirmedBookings = 0;
+
+  for (const ship of pendingBookings) {
+    const expiryMinutes =
+      ship.company.paymentSettings?.pendingPaymentExpiryMinutes ?? 60;
+    const expiryCutoffMs = ship.createdAt.getTime() + expiryMinutes * 60_000;
+    if (nowDate.getTime() < expiryCutoffMs) {
+      continue;
+    }
+
+    // Step 1: check any PENDING Khalti attempts on this shipment first
+    let confirmedNow = false;
+    let lookupErrored = false;
+    for (const gp of ship.gatewayPayments) {
+      if (!gp.pidx) continue;
+      try {
+        const res = await reconcileKhaltiPaymentById(
+          gp.id,
+          { source: "cron_expiry_check" },
+          fetchFn
+        );
+        if (res.status === "PAID") {
+          confirmedNow = true;
+          confirmedBookings += 1;
+          break;
+        }
+      } catch {
+        lookupErrored = true;
+        errors += 1;
+      }
+    }
+
+    if (confirmedNow || lookupErrored) {
+      continue;
+    }
+
+    // Re-read authoritative confirmation state before expiring
+    const fresh = await prisma.shipment.findUnique({
+      where: { id: ship.id },
+      select: { bookingConfirmation: true, paymentStatus: true, onlinePaymentStatus: true },
+    });
+    if (!fresh || fresh.bookingConfirmation !== "PENDING_PAYMENT") {
+      continue;
+    }
+    if (fresh.paymentStatus === "PAID" || fresh.onlinePaymentStatus === "PAID") {
+      continue;
+    }
+
+    // Step 2: atomically mark booking EXPIRED (never delete rows or reuse tracking numbers)
+    await prisma.$transaction(async (tx) => {
+      const updated = await tx.shipment.updateMany({
+        where: { id: ship.id, bookingConfirmation: "PENDING_PAYMENT" },
+        data: {
+          bookingConfirmation: "EXPIRED",
+          onlinePaymentStatus: "FAILED",
+        },
+      });
+      if (updated.count === 0) return;
+
+      const leftoverPending = await tx.gatewayPayment.findMany({
+        where: { shipmentId: ship.id, status: "PENDING" },
+        select: { id: true },
+      });
+
+      if (leftoverPending.length > 0) {
+        await tx.gatewayPayment.updateMany({
+          where: { shipmentId: ship.id, status: "PENDING" },
+          data: {
+            status: "EXPIRED",
+            failureReason: "Booking expired before online payment was completed.",
+          },
+        });
+        await tx.gatewayPaymentEvent.createMany({
+          data: leftoverPending.map((gp) => ({
+            companyId: ship.companyId,
+            paymentId: gp.id,
+            eventType: "booking.expired",
+            fromStatus: "PENDING",
+            toStatus: "EXPIRED",
+            payload: { shipmentId: ship.id, expiryMinutes },
+          })),
+        });
+      }
+
+      expiredBookings += 1;
+    }, PAYMENT_TX_OPTIONS);
+  }
+
   return {
     scanned: stale.length,
     paid,
     expiredOrCancelled,
     stillPending,
     errors,
+    expiredBookings,
+    confirmedBookings,
   };
 }
 
@@ -2004,6 +2153,7 @@ export interface CheckoutPaymentOptionsDTO {
   payablePaisa: number;
   isAlreadyPaid: boolean;
   isCancelled: boolean;
+  bookingConfirmation: BookingConfirmation;
   onlinePaymentStatus: ShipmentOnlinePaymentStatus;
   khaltiAvailable: boolean;
   khaltiMinPaisa: number;
@@ -2086,6 +2236,7 @@ async function buildCheckoutOptionsForShipment(params: {
     payablePaisa,
     isAlreadyPaid,
     isCancelled: shipment.currentStatus === "CANCELLED",
+    bookingConfirmation: shipment.bookingConfirmation,
     onlinePaymentStatus: shipment.onlinePaymentStatus,
     khaltiAvailable:
       isNprSupported &&
@@ -2247,6 +2398,7 @@ export interface PaymentReceiptViewDTO {
   destinationCountry: string;
   method: GatewayPaymentMethod;
   status: GatewayPaymentStatus;
+  bookingConfirmation: BookingConfirmation;
   amountPaisa: number;
   currency: string;
   receiptNumber: string | null;
@@ -2291,6 +2443,7 @@ export async function getPaymentResultByTransactionUuid(
           originCity: true,
           destinationCity: true,
           destinationCountry: true,
+          bookingConfirmation: true,
         },
       },
       bankProof: {
@@ -2323,6 +2476,7 @@ export async function getPaymentResultByTransactionUuid(
     destinationCountry: row.shipment.destinationCountry,
     method: row.method,
     status: row.status,
+    bookingConfirmation: row.shipment.bookingConfirmation,
     amountPaisa: row.amountPaisa,
     currency: row.currency,
     receiptNumber: row.receiptNumber,

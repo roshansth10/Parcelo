@@ -17,8 +17,12 @@ export async function listBranches(ctx: TenantAuthContext) {
       _count: {
         select: {
           employees: true,
-          originShipments: true,
-          currentShipments: true,
+          originShipments: {
+            where: { bookingConfirmation: "CONFIRMED" },
+          },
+          currentShipments: {
+            where: { bookingConfirmation: "CONFIRMED" },
+          },
         },
       },
     },
@@ -82,7 +86,7 @@ export async function getBranchById(
     perfShipments,
   ] = await Promise.all([
     ctx.db.shipment.findMany({
-      where: { originBranchId: branchId },
+      where: { originBranchId: branchId, bookingConfirmation: "CONFIRMED" },
       orderBy: { createdAt: "desc" },
       take: 25,
       select: {
@@ -97,7 +101,7 @@ export async function getBranchById(
       },
     }),
     ctx.db.shipment.findMany({
-      where: { destinationBranchId: branchId },
+      where: { destinationBranchId: branchId, bookingConfirmation: "CONFIRMED" },
       orderBy: { createdAt: "desc" },
       take: 25,
       select: {
@@ -133,6 +137,7 @@ export async function getBranchById(
     ctx.db.shipment.findMany({
       where: {
         originBranchId: branchId,
+        bookingConfirmation: "CONFIRMED",
         createdAt: { gte: since },
       },
       select: {

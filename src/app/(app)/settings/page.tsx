@@ -34,6 +34,8 @@ export default async function SettingsPage() {
             hasKhaltiSecretInEnv: false,
             khaltiSecretMasked: "",
             paymentLinkTtlHours: 168,
+            requirePaymentBeforeConfirm: false,
+            pendingPaymentExpiryMinutes: 60,
           }),
       canViewSettings ? listTenantBankAccounts(ctx) : Promise.resolve([]),
     ]);

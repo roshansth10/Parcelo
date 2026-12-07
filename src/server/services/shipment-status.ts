@@ -50,6 +50,15 @@ export async function updateShipmentStatus(
       }
     }
 
+    if (
+      shipment.bookingConfirmation !== "CONFIRMED" &&
+      toStatus !== "CANCELLED"
+    ) {
+      throw new ValidationError(
+        "This shipment cannot be processed or dispatched until online payment is confirmed."
+      );
+    }
+
     // Workflow transition validation
     if (
       !isStatusTransitionAllowed(

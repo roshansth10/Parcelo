@@ -59,6 +59,7 @@ export async function listDeliveryBoard(
     ctx.db.shipment.findMany({
       where: {
         currentStatus: { in: ["ARRIVED_AT_HUB", "DELIVERY_FAILED"] },
+        bookingConfirmation: "CONFIRMED",
         ...branchWhere,
         deliveryAssignments: {
           none: { status: { in: ["ASSIGNED", "OUT_FOR_DELIVERY"] } },

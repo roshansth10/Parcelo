@@ -1,4 +1,5 @@
 import type {
+  BookingConfirmation,
   ContentType,
   CustomerMatchRule,
   PaymentMethod,
@@ -30,6 +31,7 @@ import {
   calculateShipmentQuote,
   computeChargeableWeights,
 } from "./pricing";
+import { KHALTI_MIN_AMOUNT_PAISA } from "@/server/payments/khalti";
 import {
   deriveSequencePeriod,
   generateTrackingNumber,
@@ -44,6 +46,8 @@ export interface CreateShipmentResult {
   trackingNumber: string;
   totalAmount: number;
   currency: string;
+  bookingConfirmation: BookingConfirmation;
+  onlinePaymentSkippedReason?: string | null;
   alreadyExisted?: boolean;
 }
 
@@ -73,6 +77,7 @@ export interface ShipmentListFilters {
   scope?: ShipmentScope;
   branchId?: string;
   paymentStatus?: PaymentStatus;
+  bookingConfirmation?: BookingConfirmation;
   missingAwb?: boolean;
   partnerId?: string;
   sort?: string;
@@ -103,6 +108,7 @@ export interface ShipmentListItemDTO {
   amountPaid: number;
   paymentStatus: PaymentStatus;
   onlinePaymentStatus: ShipmentOnlinePaymentStatus;
+  bookingConfirmation: BookingConfirmation;
   currentStatus: ShipmentStatus;
   statusLabel: string;
   originBranchId: string;
@@ -156,6 +162,7 @@ export function buildShipmentWhere(
       andConditions.push({ id: "__no_customer__" });
     } else {
       andConditions.push({
+        bookingConfirmation: "CONFIRMED",
         OR: [
           { senderCustomerId: ctx.customerId },
           { receiverCustomerId: ctx.customerId },
@@ -188,6 +195,10 @@ export function buildShipmentWhere(
 
   if (filters.paymentStatus) {
     andConditions.push({ paymentStatus: filters.paymentStatus });
+  }
+
+  if (filters.bookingConfirmation) {
+    andConditions.push({ bookingConfirmation: filters.bookingConfirmation });
   }
 
   if (filters.branchId) {
@@ -325,6 +336,7 @@ export async function listShipments(
     amountPaid: Number(r.amountPaid),
     paymentStatus: r.paymentStatus,
     onlinePaymentStatus: r.onlinePaymentStatus,
+    bookingConfirmation: r.bookingConfirmation,
     currentStatus: r.currentStatus,
     statusLabel: getStatusLabel(ctx.settings.statusWorkflow, r.currentStatus),
     originBranchId: r.originBranchId,
@@ -396,6 +408,7 @@ export async function getShipmentExportRows(
     amountPaid: Number(r.amountPaid),
     paymentStatus: r.paymentStatus,
     onlinePaymentStatus: r.onlinePaymentStatus,
+    bookingConfirmation: r.bookingConfirmation,
     currentStatus: r.currentStatus,
     statusLabel: getStatusLabel(ctx.settings.statusWorkflow, r.currentStatus),
     originBranchId: r.originBranchId,
@@ -547,6 +560,7 @@ export async function createShipment(
         candidateRates,
         files,
         pickup,
+        tenantPaymentSettings,
       ] = await Promise.all([
         idempotencyKey
           ? tx.shipment.findFirst({
@@ -556,6 +570,7 @@ export async function createShipment(
                 trackingNumber: true,
                 totalAmount: true,
                 currency: true,
+                bookingConfirmation: true,
               },
             })
           : Promise.resolve(null),
@@ -591,6 +606,12 @@ export async function createShipment(
               select: { id: true },
             })
           : Promise.resolve(null),
+        tx.tenantPaymentSettings.findUnique({
+          where: { companyId: ctx.companyId },
+          select: {
+            requirePaymentBeforeConfirm: true,
+          },
+        }),
       ]);
 
       // Idempotent fast-path: return the previously created shipment
@@ -600,6 +621,7 @@ export async function createShipment(
           trackingNumber: existingShipment.trackingNumber,
           totalAmount: Number(existingShipment.totalAmount),
           currency: existingShipment.currency,
+          bookingConfirmation: existingShipment.bookingConfirmation,
           alreadyExisted: true,
         };
       }
@@ -687,6 +709,34 @@ export async function createShipment(
           "Select a payment method when recording an initial payment",
           { paymentMethod: ["Payment method is required"] }
         );
+      }
+
+      // Pay-first confirmation gating (server-computed amount & tenant setting)
+      const isCashAtCounter =
+        input.paymentCollectionMode === "CASH_AT_COUNTER" ||
+        (amountPaidMinor > 0 && input.paymentMethod === "CASH") ||
+        amountPaidMinor >= totalMinor;
+      const isCodOrCredit =
+        input.paymentCollectionMode === "COD" ||
+        input.paymentMethod === "CREDIT_ACCOUNT";
+      const requirePayBeforeConfirm = Boolean(
+        tenantPaymentSettings?.requirePaymentBeforeConfirm
+      );
+
+      let bookingConfirmation: BookingConfirmation = "CONFIRMED";
+      let onlinePaymentSkippedReason: string | null = null;
+      if (requirePayBeforeConfirm) {
+        if (quote.currency.toUpperCase() !== "NPR") {
+          onlinePaymentSkippedReason = "NON_NPR";
+        } else if (totalMinor < KHALTI_MIN_AMOUNT_PAISA) {
+          onlinePaymentSkippedReason = "BELOW_MIN_AMOUNT";
+        } else if (isCodOrCredit) {
+          onlinePaymentSkippedReason = "COD";
+        } else if (isCashAtCounter) {
+          onlinePaymentSkippedReason = "CASH_AT_COUNTER";
+        } else {
+          bookingConfirmation = "PENDING_PAYMENT";
+        }
       }
 
       const now = new Date();
@@ -811,6 +861,7 @@ export async function createShipment(
           amountPaid,
           paymentMethod: (input.paymentMethod as PaymentMethod | null) ?? null,
           paymentStatus,
+          bookingConfirmation,
           currentStatus: "BOOKED",
           estimatedDeliveryDate,
           courierPartnerId,
@@ -881,6 +932,7 @@ export async function createShipment(
             trackingNumber: shipment.trackingNumber,
             scope: shipment.scope,
             totalAmount: quote.totalAmount,
+            bookingConfirmation,
           },
         }),
       ];
@@ -989,6 +1041,8 @@ export async function createShipment(
         trackingNumber: shipment.trackingNumber,
         totalAmount: quote.totalAmount,
         currency: quote.currency,
+        bookingConfirmation,
+        onlinePaymentSkippedReason,
         alreadyExisted: false,
       };
     }, BOOKING_TX_OPTIONS);
@@ -1009,6 +1063,7 @@ export async function createShipment(
             trackingNumber: true,
             totalAmount: true,
             currency: true,
+            bookingConfirmation: true,
           },
         });
         if (existing) {
@@ -1017,6 +1072,7 @@ export async function createShipment(
             trackingNumber: existing.trackingNumber,
             totalAmount: Number(existing.totalAmount),
             currency: existing.currency,
+            bookingConfirmation: existing.bookingConfirmation,
             alreadyExisted: true,
           };
         }
@@ -1453,6 +1509,7 @@ export async function getShipmentById(
     paymentMethod: shipment.paymentMethod,
     paymentStatus: shipment.paymentStatus,
     onlinePaymentStatus: shipment.onlinePaymentStatus,
+    bookingConfirmation: shipment.bookingConfirmation,
     currentStatus: shipment.currentStatus,
     statusLabel: getStatusLabel(
       ctx.settings.statusWorkflow,

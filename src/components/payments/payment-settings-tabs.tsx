@@ -83,6 +83,10 @@ export function PaymentSettingsTabs({
   const [ttlHours, setTtlHours] = React.useState(
     String(paymentSettings.paymentLinkTtlHours)
   );
+  const [requirePaymentBeforeConfirm, setRequirePaymentBeforeConfirm] =
+    React.useState(paymentSettings.requirePaymentBeforeConfirm);
+  const [pendingPaymentExpiryMinutes, setPendingPaymentExpiryMinutes] =
+    React.useState(String(paymentSettings.pendingPaymentExpiryMinutes));
   const [savingSettings, setSavingSettings] = React.useState(false);
   const [testingKhalti, setTestingKhalti] = React.useState(false);
 
@@ -109,6 +113,8 @@ export function PaymentSettingsTabs({
       khaltiSecretKey: clearKhaltiSecret ? "" : khaltiSecretInput,
       clearKhaltiSecret,
       paymentLinkTtlHours: Number(ttlHours) || 168,
+      requirePaymentBeforeConfirm,
+      pendingPaymentExpiryMinutes: Number(pendingPaymentExpiryMinutes) || 60,
     });
     setSavingSettings(false);
     if (!res.ok) {
@@ -363,6 +369,47 @@ export function PaymentSettingsTabs({
               />
             </div>
 
+            <div className="space-y-4 rounded-lg border border-border p-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-semibold">
+                    Require online payment before booking is confirmed
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    When enabled for NPR bookings, online bookings stay awaiting
+                    payment until Khalti verification succeeds. Cash at counter
+                    and COD bookings still confirm immediately.
+                  </p>
+                </div>
+                <Switch
+                  aria-label="Require online payment before booking is confirmed"
+                  disabled={!canManageSettings}
+                  checked={requirePaymentBeforeConfirm}
+                  onCheckedChange={setRequirePaymentBeforeConfirm}
+                />
+              </div>
+
+              {requirePaymentBeforeConfirm ? (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <FormField
+                    label="Pending Payment Expiry (Minutes)"
+                    description="Unpaid online bookings expire automatically after this window (5 to 10,080 minutes)."
+                  >
+                    <Input
+                      type="number"
+                      min={5}
+                      max={10080}
+                      disabled={!canManageSettings}
+                      value={pendingPaymentExpiryMinutes}
+                      onChange={(e) =>
+                        setPendingPaymentExpiryMinutes(e.target.value)
+                      }
+                    />
+                  </FormField>
+                </div>
+              ) : null}
+            </div>
+
             {canManageSettings ? (
               <Button
                 type="button"
@@ -394,6 +441,7 @@ export function PaymentSettingsTabs({
                 enabled.
               </p>
             </div>
+
             {canManageSettings ? (
               <Button size="sm" onClick={() => openBankModal()}>
                 <Plus className="mr-1.5 size-4" />

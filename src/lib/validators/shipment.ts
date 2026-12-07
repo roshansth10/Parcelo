@@ -104,6 +104,10 @@ export const shipmentCreateSchema = z.object({
     ])
     .optional()
     .nullable(),
+  paymentCollectionMode: z
+    .enum(["ONLINE", "COD", "CASH_AT_COUNTER"])
+    .optional()
+    .nullable(),
   amountPaid: z.coerce.number().min(0).max(100_000_000).default(0),
   paymentReference: z.string().trim().max(120).optional().or(z.literal("")),
 

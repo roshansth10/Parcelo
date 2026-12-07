@@ -46,6 +46,7 @@ const TONE_CLASSES: Record<
 
 const CODE_TONE_MAP: Record<string, StatusTone> = {
   // ShipmentStatus
+  PENDING_PAYMENT: "indigo",
   BOOKED: "neutral",
   RECEIVED: "blue",
   PROCESSING: "blue",
@@ -94,6 +95,7 @@ const CODE_TONE_MAP: Record<string, StatusTone> = {
 };
 
 const DEFAULT_LABELS: Record<string, string> = {
+  PENDING_PAYMENT: "Awaiting payment",
   BOOKED: "Booking Confirmed",
   RECEIVED: "Shipment Received",
   PROCESSING: "Processing",

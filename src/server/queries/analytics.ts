@@ -47,6 +47,7 @@ export async function getDashboardData(
 
   const rangeWhere: Prisma.ShipmentWhereInput = {
     createdAt: { gte: input.dateFrom, lte: input.dateTo },
+    bookingConfirmation: "CONFIRMED",
     ...prismaBranchFilter,
   };
 
@@ -68,7 +69,11 @@ export async function getDashboardData(
   ] = await Promise.all([
     ctx.db.shipment.count({ where: rangeWhere }),
     ctx.db.shipment.count({
-      where: { createdAt: { gte: todayStart }, ...prismaBranchFilter },
+      where: {
+        createdAt: { gte: todayStart },
+        bookingConfirmation: "CONFIRMED",
+        ...prismaBranchFilter,
+      },
     }),
     ctx.db.shipment.groupBy({
       by: ["currentStatus"],
@@ -95,6 +100,7 @@ export async function getDashboardData(
         COALESCE(SUM(CASE WHEN "currentStatus" != 'CANCELLED' AND "paymentStatus" = 'PAID' THEN "amountPaid" ELSE 0 END), 0)::float8 AS revenue
       FROM "shipments"
       WHERE "companyId" = ${ctx.companyId}
+        AND "bookingConfirmation" = 'CONFIRMED'
         AND "createdAt" >= ${input.dateFrom}
         AND "createdAt" <= ${input.dateTo}
         ${branchSql}
@@ -113,6 +119,7 @@ export async function getDashboardData(
     ctx.db.shipmentEvent.findMany({
       where: {
         createdAt: { gte: input.dateFrom, lte: input.dateTo },
+        shipment: { bookingConfirmation: "CONFIRMED" },
         ...(effectiveBranchId ? { branchId: effectiveBranchId } : {}),
       },
       orderBy: { createdAt: "desc" },
@@ -133,6 +140,7 @@ export async function getDashboardData(
       SELECT "destinationCity" AS city, "destinationCountry" AS country, COUNT(*)::int AS count
       FROM "shipments"
       WHERE "companyId" = ${ctx.companyId}
+        AND "bookingConfirmation" = 'CONFIRMED'
         AND "createdAt" >= ${input.dateFrom}
         AND "createdAt" <= ${input.dateTo}
         ${branchSql}
@@ -160,6 +168,7 @@ export async function getDashboardData(
         )::int AS "onTime"
       FROM "shipments"
       WHERE "companyId" = ${ctx.companyId}
+        AND "bookingConfirmation" = 'CONFIRMED'
         AND "createdAt" >= ${input.dateFrom}
         AND "createdAt" <= ${input.dateTo}
         ${effectiveBranchId ? Prisma.sql`AND "originBranchId" = ${effectiveBranchId}` : Prisma.empty}

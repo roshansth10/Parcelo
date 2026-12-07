@@ -15,6 +15,14 @@ export const paymentSettingsUpdateSchema = z.object({
   mode: z.enum(PAYMENT_GATEWAY_MODES),
   khaltiEnabled: z.boolean(),
   bankTransferEnabled: z.boolean(),
+  requirePaymentBeforeConfirm: z.boolean().optional().default(false),
+  pendingPaymentExpiryMinutes: z.coerce
+    .number()
+    .int()
+    .min(5, "Minimum pending expiry is 5 minutes")
+    .max(10080, "Maximum pending expiry is 7 days (10,080 minutes)")
+    .optional()
+    .default(60),
   khaltiSecretKey: z
     .string()
     .trim()

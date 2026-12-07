@@ -87,7 +87,7 @@ export async function lookupPublicTracking(
     },
   });
 
-  if (!shipment) return null;
+  if (!shipment || shipment.bookingConfirmation !== "CONFIRMED") return null;
 
   const workflow = parseStatusWorkflow(company.settings.statusWorkflow);
   const visibleEvents = shipment.events.filter(
