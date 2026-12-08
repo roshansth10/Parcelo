@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
+  CreditCard,
   Download,
   Eye,
   FileSpreadsheet,
@@ -228,6 +229,18 @@ export function ShipmentsTable({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {row.bookingConfirmation === "PENDING_PAYMENT" &&
+            row.currentStatus !== "CANCELLED" ? (
+              <DropdownMenuItem asChild>
+                <Link
+                  href={`/shipments/${row.id}#payment-checkout`}
+                  className="font-medium text-[#5C2D91] focus:text-[#5C2D91] dark:text-[#D8B4FE]"
+                >
+                  <CreditCard className="mr-2 size-3.5" />
+                  Continue payment
+                </Link>
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuItem asChild>
               <Link href={`/shipments/${row.id}`}>
                 <Eye className="mr-2 size-3.5" />
@@ -415,7 +428,12 @@ export function ShipmentsTable({
                 {row.originCity} → {row.destinationCity} ({row.destinationCountry})
               </p>
             </div>
-            <StatusBadge status={row.currentStatus} label={row.statusLabel} />
+            {row.bookingConfirmation !== "CONFIRMED" &&
+            row.currentStatus !== "CANCELLED" ? (
+              <StatusBadge status={row.bookingConfirmation} />
+            ) : (
+              <StatusBadge status={row.currentStatus} label={row.statusLabel} />
+            )}
           </div>
           <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-border pt-2.5 text-[12px]">
             <div>
@@ -433,11 +451,24 @@ export function ShipmentsTable({
                 <Money amount={row.totalAmount} currency={row.currency} />
               </p>
             </div>
-            <div className="flex items-end justify-end gap-1.5">
+            <div className="flex flex-wrap items-end justify-end gap-1.5">
               <StatusBadge status={row.paymentStatus} />
-              <Button asChild variant="outline" size="sm" className="h-7 px-2 text-xs">
-                <Link href={`/shipments/${row.id}`}>Open</Link>
-              </Button>
+              {row.bookingConfirmation === "PENDING_PAYMENT" &&
+              row.currentStatus !== "CANCELLED" ? (
+                <Button
+                  asChild
+                  size="sm"
+                  className="h-7 bg-[#5C2D91] px-2.5 text-xs text-white hover:bg-[#4A2277]"
+                >
+                  <Link href={`/shipments/${row.id}#payment-checkout`}>
+                    Continue payment
+                  </Link>
+                </Button>
+              ) : (
+                <Button asChild variant="outline" size="sm" className="h-7 px-2 text-xs">
+                  <Link href={`/shipments/${row.id}`}>Open</Link>
+                </Button>
+              )}
             </div>
           </div>
         </div>

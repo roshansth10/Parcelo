@@ -28,10 +28,12 @@ import type { CheckoutPaymentOptionsDTO } from "@/server/services/payments";
 import { fromMinorUnits, formatMoney } from "@/lib/money";
 import { FormField } from "@/components/app/form-field";
 import { StatusBadge } from "@/components/app/status-badge";
+import { KhaltiLogo } from "@/components/payments/khalti-logo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 
 function createAttemptKey(): string {
   if (
@@ -290,16 +292,38 @@ export function PaymentCheckoutPanel({
 
   if (loadingOptions) {
     return (
-      <div className="flex items-center justify-center gap-2 rounded-lg border border-border bg-card p-6 text-xs text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" />
-        <span>Loading payment options...</span>
-      </div>
+      <Card
+        className="khalti-theme rounded-2xl border-border shadow-xs"
+        aria-busy="true"
+        aria-live="polite"
+      >
+        <CardHeader className="border-b border-border pb-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-2">
+              <Skeleton className="h-6 w-28" />
+              <Skeleton className="h-3.5 w-44" />
+            </div>
+            <Skeleton className="h-8 w-28" />
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4 p-5">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Skeleton className="h-24 rounded-xl" />
+            <Skeleton className="h-24 rounded-xl" />
+          </div>
+          <Skeleton className="h-11 w-full rounded-lg sm:w-52" />
+        </CardContent>
+      </Card>
     );
   }
 
   if (loadError || !options) {
     return (
-      <div className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-xs text-destructive">
+      <div
+        role="alert"
+        aria-live="assertive"
+        className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-xs text-destructive"
+      >
         <p>{loadError ?? "Unable to load payment options."}</p>
         {!publicToken ? (
           <Button
@@ -327,18 +351,23 @@ export function PaymentCheckoutPanel({
 
   if (options.isAlreadyPaid) {
     return (
-      <Card className="border-emerald-500/30 bg-emerald-500/5 shadow-xs">
+      <Card className="khalti-theme rounded-2xl border-emerald-500/30 bg-emerald-500/5 shadow-xs">
         <CardContent className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
           <div className="flex items-start gap-3">
             <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-emerald-600" />
             <div className="space-y-1 text-sm">
-              <p className="font-semibold text-foreground">
-                Payment Complete —{" "}
-                {formatMoney(
-                  fromMinorUnits(options.totalPaisa),
-                  options.currency
-                )}
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {paidEntry?.method === "KHALTI" ? (
+                  <KhaltiLogo height={20} />
+                ) : null}
+                <p className="font-semibold text-foreground">
+                  Payment Complete —{" "}
+                  {formatMoney(
+                    fromMinorUnits(options.totalPaisa),
+                    options.currency
+                  )}
+                </p>
+              </div>
               <p className="text-xs text-muted-foreground">
                 Shipment{" "}
                 <span className="font-mono font-medium text-foreground">
@@ -367,9 +396,32 @@ export function PaymentCheckoutPanel({
 
   if (options.isCancelled) {
     return (
-      <Card className="shadow-xs">
+      <Card className="rounded-2xl shadow-xs">
         <CardContent className="p-5 text-xs text-muted-foreground">
           This shipment has been cancelled and is not accepting payments.
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (options.bookingConfirmation === "EXPIRED") {
+    return (
+      <Card className="rounded-2xl border-zinc-300 bg-zinc-50/70 shadow-xs dark:border-zinc-700 dark:bg-zinc-900/40">
+        <CardContent className="flex flex-col gap-2 p-5 text-xs">
+          <div className="flex items-center gap-2">
+            <StatusBadge status="EXPIRED" />
+            <span className="font-semibold text-foreground">
+              Unpaid Booking Expired
+            </span>
+          </div>
+          <p className="text-muted-foreground">
+            The payment window for shipment{" "}
+            <span className="font-mono font-medium text-foreground">
+              {options.trackingNumber}
+            </span>{" "}
+            has elapsed without confirmed online payment. Please create a new
+            booking if you still want to dispatch this parcel.
+          </p>
         </CardContent>
       </Card>
     );
@@ -410,22 +462,32 @@ export function PaymentCheckoutPanel({
   }
 
   return (
-    <Card className="border-border shadow-xs">
-      <CardHeader className="flex flex-col justify-between gap-2 border-b border-border pb-3 sm:flex-row sm:items-center">
-        <div className="space-y-0.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <CreditCard className="size-4 text-primary" />
-            <CardTitle className="text-base font-semibold">
+    <Card className="khalti-theme overflow-hidden rounded-2xl border-[var(--khalti-purple-border)] shadow-xs">
+      <CardHeader className="flex flex-col justify-between gap-3 border-b border-[var(--khalti-purple-border)] bg-[var(--khalti-purple-tint)]/60 px-4 py-4 sm:flex-row sm:items-center sm:px-6">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {options.khaltiAvailable ? (
+              <KhaltiLogo height={26} eager />
+            ) : (
+              <CreditCard className="size-4 text-[var(--khalti-purple)]" />
+            )}
+            <CardTitle className="text-base font-semibold text-foreground">
               {compact ? "Collect / Pay Shipment Charge" : "Complete Shipment Payment"}
             </CardTitle>
+            {options.bookingConfirmation === "PENDING_PAYMENT" ? (
+              <StatusBadge status="PENDING_PAYMENT" />
+            ) : null}
             {options.mode === "SANDBOX" ? (
-              <Badge variant="outline" className="border-amber-400 bg-amber-50 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+              <Badge
+                variant="outline"
+                className="border-amber-400 bg-amber-50 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+              >
                 SANDBOX MODE
               </Badge>
             ) : null}
           </div>
           <p className="text-xs text-muted-foreground">
-            Tracking{" "}
+            {options.companyName} · Tracking{" "}
             <span className="font-mono font-medium text-foreground">
               {options.trackingNumber}
             </span>{" "}
@@ -437,13 +499,13 @@ export function PaymentCheckoutPanel({
           <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
             Payable Amount
           </p>
-          <p className="font-mono text-xl font-bold text-foreground tabular-nums">
+          <p className="font-mono text-2xl font-bold text-[#5C2D91] tabular-nums dark:text-[#D8B4FE]">
             {formatMoney(payableNpr, options.currency)}
           </p>
         </div>
       </CardHeader>
 
-      <CardContent className="space-y-5 pt-5">
+      <CardContent className="space-y-5 p-4 sm:p-6">
         {/* Shareable Public Link for Staff */}
         {options.shareablePayUrl ? (
           <div className="flex flex-col justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3 sm:flex-row sm:items-center">
@@ -521,22 +583,25 @@ export function PaymentCheckoutPanel({
                 type="button"
                 disabled={!options.khaltiAvailable}
                 onClick={() => setSelectedMethod("KHALTI")}
-                className={`flex flex-col items-start rounded-lg border p-3.5 text-left transition ${
+                className={`flex flex-col items-start rounded-xl border p-4 text-left transition ${
                   selectedMethod === "KHALTI" && options.khaltiAvailable
-                    ? "border-primary bg-primary/5 ring-1 ring-primary"
+                    ? "border-[#5C2D91] bg-[#F6F1FC] ring-1 ring-[#5C2D91] dark:border-[#8B5CF6] dark:bg-[#24133D]"
                     : "border-border bg-card hover:bg-muted/40"
                 } ${!options.khaltiAvailable ? "cursor-not-allowed opacity-55" : ""}`}
               >
-                <div className="flex w-full items-center justify-between">
+                <div className="flex w-full items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
-                    <Wallet className="size-4 text-purple-600" />
-                    Pay with Khalti
+                    <KhaltiLogo height={22} />
+                    <span>Pay with Khalti</span>
                   </span>
-                  <Badge variant="secondary" className="text-[10px]">
+                  <Badge
+                    variant="secondary"
+                    className="bg-[#5C2D91]/10 text-[10px] font-semibold text-[#5C2D91] dark:text-[#D8B4FE]"
+                  >
                     Instant
                   </Badge>
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p className="mt-1.5 text-xs text-muted-foreground">
                   {options.khaltiAvailable
                     ? "Khalti Wallet, Mobile Banking, eBanking, connectIPS & Cards"
                     : options.payablePaisa < options.khaltiMinPaisa
@@ -549,7 +614,7 @@ export function PaymentCheckoutPanel({
                 type="button"
                 disabled={!options.bankTransferAvailable}
                 onClick={() => setSelectedMethod("BANK_TRANSFER")}
-                className={`flex flex-col items-start rounded-lg border p-3.5 text-left transition ${
+                className={`flex flex-col items-start rounded-xl border p-4 text-left transition ${
                   selectedMethod === "BANK_TRANSFER" &&
                   options.bankTransferAvailable
                     ? "border-primary bg-primary/5 ring-1 ring-primary"
@@ -565,7 +630,7 @@ export function PaymentCheckoutPanel({
                     Slip Upload
                   </Badge>
                 </div>
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p className="mt-1.5 text-xs text-muted-foreground">
                   {options.bankTransferAvailable
                     ? "Nabil Bank or Global IME Bank deposit / QR transfer"
                     : "No active bank accounts configured"}
@@ -575,23 +640,30 @@ export function PaymentCheckoutPanel({
 
             {/* Selected Method Action Area */}
             {selectedMethod === "KHALTI" && options.khaltiAvailable ? (
-              <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
+              <div
+                aria-live="polite"
+                className="space-y-3 rounded-xl border border-[var(--khalti-purple-border)] bg-[var(--khalti-purple-tint)]/50 p-4"
+              >
                 <div className="flex items-start gap-2.5 text-xs text-muted-foreground">
-                  <ShieldCheck className="mt-0.5 size-4 shrink-0 text-emerald-600" />
+                  <ShieldCheck className="mt-0.5 size-4 shrink-0 text-[#5C2D91] dark:text-[#D8B4FE]" />
                   <p>
                     You will be securely redirected to{" "}
-                    <strong>Khalti Web Checkout</strong> to pay{" "}
+                    <strong className="text-foreground">
+                      Khalti Web Checkout
+                    </strong>{" "}
+                    to pay{" "}
                     <strong className="font-mono text-foreground">
                       {formatMoney(payableNpr, options.currency)}
                     </strong>
-                    . Once completed, your receipt is generated automatically.
+                    . Once completed, your booking confirmation & receipt are
+                    generated automatically.
                   </p>
                 </div>
 
                 {khaltiError ? (
                   <div
                     role="alert"
-                    className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive"
+                    className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive"
                   >
                     <div className="flex items-start gap-2">
                       <AlertCircle className="mt-0.5 size-4 shrink-0" />
@@ -619,7 +691,7 @@ export function PaymentCheckoutPanel({
                   type="button"
                   onClick={() => void handleKhaltiPay()}
                   disabled={khaltiBusy}
-                  className="w-full sm:w-auto"
+                  className="h-10 w-full rounded-lg bg-[#5C2D91] font-semibold text-white hover:bg-[#4A2277] focus-visible:ring-[#5C2D91] sm:w-auto"
                 >
                   {khaltiBusy ? (
                     <Loader2 className="mr-2 size-4 animate-spin" />

@@ -8,9 +8,11 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import {
   AlertCircle,
   ArrowRight,
+  Ban,
   Calculator,
   CheckCircle2,
   Copy,
+  Info,
   Loader2,
   Plus,
   Printer,
@@ -20,22 +22,37 @@ import {
   UserCheck,
 } from "lucide-react";
 import { toast } from "sonner";
+import type { BookingConfirmation } from "@prisma/client";
 import { shipmentCreateSchema } from "@/lib/validators/shipment";
 import {
   createShipmentAction,
   quoteShipmentAction,
   updateShipmentAction,
+  updateShipmentStatusAction,
 } from "@/server/actions/shipments";
 import { searchCustomersSelectAction } from "@/server/actions/customers";
 import type { QuoteResultDTO } from "@/server/services/pricing";
 import { COUNTRIES } from "@/lib/constants";
 import { formatMoney } from "@/lib/money";
 import { FormField } from "@/components/app/form-field";
+import { StatusBadge } from "@/components/app/status-badge";
 import {
   FileUploader,
   type UploadedFileItem,
 } from "@/components/app/file-uploader";
+import { KhaltiLogo } from "@/components/payments/khalti-logo";
 import { PaymentCheckoutPanel } from "@/components/payments/payment-checkout-panel";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -242,6 +259,7 @@ export function ShipmentForm({
       additionalCharges: initialValues?.additionalCharges ?? [],
       discount: initialValues?.discount ?? 0,
       manualBaseCharge: initialValues?.manualBaseCharge ?? undefined,
+      paymentCollectionMode: initialValues?.paymentCollectionMode ?? "ONLINE",
       paymentMethod: initialValues?.paymentMethod ?? "CASH",
       amountPaid: initialValues?.amountPaid ?? 0,
       paymentReference: initialValues?.paymentReference ?? "",
@@ -404,12 +422,16 @@ export function ShipmentForm({
   );
   const submittingRef = React.useRef(false);
   const [submitting, setSubmitting] = React.useState(false);
+  const [cancellingBooking, setCancellingBooking] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [bookedResult, setBookedResult] = React.useState<{
     id: string;
     trackingNumber: string;
     totalAmount: number;
     currency: string;
+    bookingConfirmation: BookingConfirmation;
+    onlinePaymentSkippedReason?: string | null;
+    cancelled?: boolean;
   } | null>(null);
 
   const onSubmit = async (values: ParsedValues) => {
@@ -481,8 +503,16 @@ export function ShipmentForm({
         trackingNumber: res.data.trackingNumber,
         totalAmount: res.data.totalAmount,
         currency: res.data.currency,
+        bookingConfirmation: res.data.bookingConfirmation,
+        onlinePaymentSkippedReason: res.data.onlinePaymentSkippedReason,
       });
-      toast.success(`Shipment ${res.data.trackingNumber} booked`);
+      if (res.data.bookingConfirmation === "PENDING_PAYMENT") {
+        toast.info(
+          `Booking ${res.data.trackingNumber} created — complete Khalti payment to confirm`
+        );
+      } else {
+        toast.success(`Shipment ${res.data.trackingNumber} booked`);
+      }
       router.refresh();
     } catch (err) {
       const message =
@@ -516,7 +546,203 @@ export function ShipmentForm({
     }
   };
 
+  const handleCancelPendingBooking = async () => {
+    if (!bookedResult || cancellingBooking) return;
+    setCancellingBooking(true);
+    const res = await updateShipmentStatusAction({
+      shipmentId: bookedResult.id,
+      toStatus: "CANCELLED",
+      cancelReason: "Cancelled before Khalti payment confirmation",
+      isPublic: true,
+    });
+    setCancellingBooking(false);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    setBookedResult((prev) => (prev ? { ...prev, cancelled: true } : prev));
+    toast.success("Unpaid booking cancelled");
+    router.refresh();
+  };
+
+  const SKIPPED_REASON_TEXT: Record<string, string> = {
+    COD: "Cash on Delivery (COD) selected — booking confirmed immediately without online pre-payment.",
+    CASH_AT_COUNTER:
+      "Cash collected at counter — booking confirmed immediately without online pre-payment.",
+    BELOW_MIN_AMOUNT:
+      "Total charge is below the NPR 10.00 Khalti minimum — booking confirmed immediately.",
+    NON_NPR:
+      "Pay-first online checkout only applies to NPR bookings — booking confirmed immediately.",
+    GATEWAY_DISABLED:
+      "Khalti online gateway is currently disabled for this workspace — booking confirmed immediately.",
+  };
+
   if (bookedResult) {
+    if (bookedResult.cancelled) {
+      return (
+        <div className="mx-auto max-w-2xl space-y-5">
+          <Card className="border-border shadow-xs">
+            <CardContent className="space-y-5 p-6 sm:p-8">
+              <div className="flex items-start gap-4">
+                <div className="flex size-11 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                  <Ban className="size-6" />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-semibold text-foreground">
+                      Unpaid Booking Cancelled
+                    </h2>
+                    <StatusBadge status="CANCELLED" />
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    Reservation{" "}
+                    <span className="font-mono font-semibold text-foreground">
+                      {bookedResult.trackingNumber}
+                    </span>{" "}
+                    has been cancelled and was never confirmed or billed.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                <Button type="button" onClick={handleBookAnother}>
+                  <Plus className="mr-1.5 size-4" />
+                  Book Another Shipment
+                </Button>
+                <Button asChild variant="outline">
+                  <Link href="/shipments">Back to Shipments</Link>
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      );
+    }
+
+    if (bookedResult.bookingConfirmation === "PENDING_PAYMENT") {
+      return (
+        <div className="khalti-theme mx-auto max-w-2xl space-y-5">
+          <Card className="overflow-hidden rounded-2xl border-[var(--khalti-purple-border)] shadow-xs">
+            <div className="border-b border-[var(--khalti-purple-border)] bg-[var(--khalti-purple-tint)] px-6 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <KhaltiLogo height={26} eager />
+                  <StatusBadge status="PENDING_PAYMENT" />
+                </div>
+                <span className="font-mono text-lg font-bold text-[#5C2D91] tabular-nums dark:text-[#D8B4FE]">
+                  {formatMoney(bookedResult.totalAmount, bookedResult.currency)}
+                </span>
+              </div>
+            </div>
+            <CardContent className="space-y-5 p-6">
+              <div className="space-y-1">
+                <h2 className="text-lg font-semibold text-foreground">
+                  Complete Khalti payment to confirm this booking
+                </h2>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Tracking number{" "}
+                  <span className="font-mono font-semibold text-foreground">
+                    {bookedResult.trackingNumber}
+                  </span>{" "}
+                  is reserved while awaiting online payment. Dispatch,
+                  analytics, and public tracking unlock as soon as Khalti
+                  verifies the transaction.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/40 p-4">
+                <div>
+                  <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                    Reserved Tracking #
+                  </p>
+                  <p className="mt-0.5 font-mono text-xl font-bold text-foreground">
+                    {bookedResult.trackingNumber}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleCopyTracking(bookedResult.trackingNumber)}
+                >
+                  <Copy className="mr-1.5 size-3.5" />
+                  Copy
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={cancellingBooking}
+                      className="text-destructive hover:text-destructive"
+                    >
+                      {cancellingBooking ? (
+                        <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                      ) : (
+                        <Ban className="mr-1.5 size-3.5" />
+                      )}
+                      Cancel this booking
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Cancel unpaid booking?</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        This will cancel shipment{" "}
+                        <span className="font-mono font-semibold">
+                          {bookedResult.trackingNumber}
+                        </span>{" "}
+                        before Khalti payment is collected.
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>Keep Booking</AlertDialogCancel>
+                      <AlertDialogAction
+                        onClick={() => void handleCancelPendingBooking()}
+                        className="bg-destructive text-white hover:bg-destructive/90"
+                      >
+                        Cancel Booking
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleBookAnother}
+                >
+                  <Plus className="mr-1.5 size-3.5" />
+                  Book Another Shipment
+                </Button>
+
+                <Button asChild variant="ghost" size="sm">
+                  <Link href={`/shipments/${bookedResult.id}`}>
+                    View Shipment Details
+                    <ArrowRight className="ml-1.5 size-3.5" />
+                  </Link>
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <PaymentCheckoutPanel
+            shipmentId={bookedResult.id}
+            compact
+            onPaid={() =>
+              setBookedResult((prev) =>
+                prev ? { ...prev, bookingConfirmation: "CONFIRMED" } : prev
+              )
+            }
+          />
+        </div>
+      );
+    }
+
     return (
       <div className="mx-auto max-w-2xl space-y-5">
         <Card className="border-emerald-500/30 shadow-xs">
@@ -531,11 +757,21 @@ export function ShipmentForm({
                 </h2>
                 <p className="text-sm text-muted-foreground">
                   The booking, initial tracking event, and billing records have
-                  been saved. You can collect payment below or skip to leave it
-                  unpaid.
+                  been saved. You can collect payment below or leave it pending.
                 </p>
               </div>
             </div>
+
+            {bookedResult.onlinePaymentSkippedReason ? (
+              <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+                <Info className="mt-0.5 size-4 shrink-0 text-foreground/70" />
+                <span>
+                  {SKIPPED_REASON_TEXT[
+                    bookedResult.onlinePaymentSkippedReason
+                  ] ?? "Booking confirmed directly without online pre-payment."}
+                </span>
+              </div>
+            ) : null}
 
             <div className="rounded-lg border border-border bg-muted/40 p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1297,6 +1533,54 @@ export function ShipmentForm({
 
               {mode === "create" ? (
                 <>
+                  <FormField
+                    label="Booking Payment Flow"
+                    description="Pay-first workspaces hold online NPR bookings until Khalti payment clears."
+                    className="sm:col-span-2"
+                  >
+                    <Select
+                      value={watch("paymentCollectionMode") || "ONLINE"}
+                      onValueChange={(v) => {
+                        const modeVal = v as
+                          | "ONLINE"
+                          | "CASH_AT_COUNTER"
+                          | "COD";
+                        setValue("paymentCollectionMode", modeVal);
+                        if (modeVal === "COD") {
+                          setValue("paymentMethod", "CREDIT_ACCOUNT");
+                          setValue("amountPaid", 0);
+                        } else if (modeVal === "CASH_AT_COUNTER") {
+                          setValue("paymentMethod", "CASH");
+                          if (
+                            quote &&
+                            (!Number(watch("amountPaid")) ||
+                              Number(watch("amountPaid")) <= 0)
+                          ) {
+                            setValue("amountPaid", quote.totalAmount);
+                          }
+                        } else {
+                          setValue("paymentMethod", "DIGITAL_WALLET");
+                          setValue("amountPaid", 0);
+                        }
+                      }}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="ONLINE">
+                          Online Payment / Pay with Khalti (Standard)
+                        </SelectItem>
+                        <SelectItem value="CASH_AT_COUNTER">
+                          Cash Collected at Counter
+                        </SelectItem>
+                        <SelectItem value="COD">
+                          Cash on Delivery (COD)
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+
                   <FormField
                     label="Payment Method"
                     error={errors.paymentMethod?.message}

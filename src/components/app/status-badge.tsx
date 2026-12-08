@@ -5,6 +5,7 @@ type StatusTone =
   | "neutral"
   | "blue"
   | "indigo"
+  | "purple"
   | "amber"
   | "green"
   | "red"
@@ -26,6 +27,10 @@ const TONE_CLASSES: Record<
     wrap: "bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-200 dark:border-indigo-800",
     dot: "bg-indigo-600 dark:bg-indigo-400",
   },
+  purple: {
+    wrap: "bg-[#F6F1FC] text-[#5C2D91] border-[#D9C8EE] dark:bg-[#2A1445] dark:text-[#D8B4FE] dark:border-[#6D28D9]/50",
+    dot: "bg-[#5C2D91] dark:bg-[#C084FC]",
+  },
   amber: {
     wrap: "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800",
     dot: "bg-amber-500",
@@ -46,7 +51,7 @@ const TONE_CLASSES: Record<
 
 const CODE_TONE_MAP: Record<string, StatusTone> = {
   // ShipmentStatus
-  PENDING_PAYMENT: "indigo",
+  PENDING_PAYMENT: "purple",
   BOOKED: "neutral",
   RECEIVED: "blue",
   PROCESSING: "blue",

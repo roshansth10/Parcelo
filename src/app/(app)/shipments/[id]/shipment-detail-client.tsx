@@ -241,10 +241,15 @@ export function ShipmentDetailClient({
             >
               <Copy className="size-3.5" />
             </button>
-            <StatusBadge
-              status={shipment.currentStatus}
-              label={shipment.statusLabel}
-            />
+            {shipment.bookingConfirmation !== "CONFIRMED" &&
+            shipment.currentStatus !== "CANCELLED" ? (
+              <StatusBadge status={shipment.bookingConfirmation} />
+            ) : (
+              <StatusBadge
+                status={shipment.currentStatus}
+                label={shipment.statusLabel}
+              />
+            )}
             <StatusBadge
               status={
                 shipment.paymentStatus === "UNPAID" &&
@@ -258,7 +263,9 @@ export function ShipmentDetailClient({
         description={`${shipment.scope} · ${shipment.serviceTypeName} · Booked by ${shipment.createdByName}`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {canUpdateStatus && nextStatuses.length > 0 ? (
+            {canUpdateStatus &&
+            nextStatuses.length > 0 &&
+            shipment.bookingConfirmation === "CONFIRMED" ? (
               <Button size="sm" onClick={() => setStatusOpen(true)}>
                 <RefreshCw className="mr-1.5 size-3.5" />
                 Update Status
@@ -525,11 +532,13 @@ export function ShipmentDetailClient({
             </Card>
           </div>
 
-          <PaymentCheckoutPanel
-            initialOptions={paymentOptions}
-            shipmentId={shipment.id}
-            compact
-          />
+          <div id="payment-checkout" className="scroll-mt-20">
+            <PaymentCheckoutPanel
+              initialOptions={paymentOptions}
+              shipmentId={shipment.id}
+              compact
+            />
+          </div>
         </TabsContent>
 
         {/* TIMELINE */}

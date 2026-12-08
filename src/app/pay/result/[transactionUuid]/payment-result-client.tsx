@@ -19,8 +19,12 @@ import { recheckPaymentStatusAction } from "@/server/actions/payments";
 import type { PaymentReceiptViewDTO } from "@/server/services/payments";
 import { formatMoney, fromMinorUnits } from "@/lib/money";
 import { StatusBadge } from "@/components/app/status-badge";
+import { KhaltiLogo } from "@/components/payments/khalti-logo";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+
+const AUTO_POLL_INTERVAL_MS = 5000;
+const AUTO_POLL_MAX_TICKS = 24; // ~2 minutes
 
 export function PaymentResultClient({
   data,
@@ -33,28 +37,47 @@ export function PaymentResultClient({
 }) {
   const router = useRouter();
   const [rechecking, setRechecking] = React.useState(false);
+  const [pollTicks, setPollTicks] = React.useState(0);
 
   const amountMajor = fromMinorUnits(data.amountPaisa);
   const retryHref = publicToken
     ? `/c/${data.companySlug}/pay/${encodeURIComponent(publicToken)}`
     : isTenantStaff
-      ? `/shipments/${data.shipmentId}`
+      ? `/shipments/${data.shipmentId}#payment-checkout`
       : `/c/${data.companySlug}/track?n=${encodeURIComponent(data.trackingNumber)}`;
 
-  const handleRecheck = async () => {
-    setRechecking(true);
+  const handleRecheck = React.useCallback(async (silent = false) => {
+    if (!silent) setRechecking(true);
     const res = await recheckPaymentStatusAction({
       paymentId: data.paymentId,
       publicToken: publicToken ?? "",
     });
-    setRechecking(false);
+    if (!silent) setRechecking(false);
     if (!res.ok) {
-      toast.error(res.error);
+      if (!silent) toast.error(res.error);
       return;
     }
-    toast.success(`Latest status: ${res.data.status}`);
-    router.refresh();
-  };
+    if (!silent) {
+      toast.success(`Latest status: ${res.data.status}`);
+    }
+    if (res.data.status !== data.status) {
+      router.refresh();
+    } else if (!silent) {
+      router.refresh();
+    }
+  }, [data.paymentId, data.status, publicToken, router]);
+
+  React.useEffect(() => {
+    if (data.method !== "KHALTI" || data.status !== "PENDING") return;
+    if (pollTicks >= AUTO_POLL_MAX_TICKS) return;
+
+    const timer = window.setTimeout(() => {
+      setPollTicks((t) => t + 1);
+      void handleRecheck(true);
+    }, AUTO_POLL_INTERVAL_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [data.method, data.status, pollTicks, handleRecheck]);
 
   const isPaid = data.status === "PAID";
   const isPending =
@@ -62,15 +85,19 @@ export function PaymentResultClient({
   const isCancelled = data.status === "CANCELLED" || data.status === "EXPIRED";
 
   return (
-    <div className="mx-auto max-w-2xl space-y-4 px-4">
-      <Card className="overflow-hidden border-border shadow-xs print:border-0 print:shadow-none">
+    <div className="khalti-theme mx-auto max-w-2xl space-y-4 px-4">
+      <Card className="overflow-hidden rounded-2xl border-border shadow-xs print:border-0 print:shadow-none">
         <div
-          className={`border-b border-border px-6 py-5 ${
+          className={`border-b border-border px-5 py-5 sm:px-6 ${
             isPaid
               ? "bg-emerald-500/10"
-              : isPending
-                ? "bg-amber-500/10"
-                : "bg-destructive/10"
+              : data.status === "PENDING"
+                ? "bg-[var(--khalti-purple-tint)]"
+                : isPending
+                  ? "bg-amber-500/10"
+                  : isCancelled
+                    ? "bg-zinc-100/80 dark:bg-zinc-900/50"
+                    : "bg-destructive/10"
           } print:bg-transparent`}
         >
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -78,20 +105,25 @@ export function PaymentResultClient({
               {isPaid ? (
                 <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-emerald-600" />
               ) : isPending ? (
-                <Clock className="mt-0.5 size-6 shrink-0 text-amber-600" />
+                <Clock className="mt-0.5 size-6 shrink-0 text-[#5C2D91] dark:text-[#D8B4FE]" />
               ) : isCancelled ? (
                 <XCircle className="mt-0.5 size-6 shrink-0 text-muted-foreground" />
               ) : (
                 <AlertCircle className="mt-0.5 size-6 shrink-0 text-destructive" />
               )}
-              <div>
+              <div className="space-y-1">
+                {data.method === "KHALTI" ? (
+                  <div className="pb-0.5">
+                    <KhaltiLogo height={24} eager />
+                  </div>
+                ) : null}
                 <h1 className="text-lg font-bold text-foreground">
                   {isPaid
-                    ? "Payment Successful — Official Receipt"
+                    ? "Payment Successful — Booking Confirmed"
                     : data.status === "AWAITING_VERIFICATION"
                       ? "Deposit Slip Submitted — Awaiting Verification"
                       : data.status === "PENDING"
-                        ? "Payment Pending Confirmation"
+                        ? "Confirming Payment with Khalti"
                         : data.status === "CANCELLED"
                           ? "Payment Cancelled"
                           : data.status === "EXPIRED"
@@ -106,7 +138,12 @@ export function PaymentResultClient({
                 </p>
               </div>
             </div>
-            <StatusBadge status={data.status} />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <StatusBadge status={data.status} />
+              {data.bookingConfirmation !== "CONFIRMED" ? (
+                <StatusBadge status={data.bookingConfirmation} />
+              ) : null}
+            </div>
           </div>
         </div>
 
@@ -170,8 +207,31 @@ export function PaymentResultClient({
             </div>
           </dl>
 
+          {data.method === "KHALTI" && data.status === "PENDING" ? (
+            <div
+              aria-live="polite"
+              className="rounded-xl border border-[var(--khalti-purple-border)] bg-[var(--khalti-purple-tint)]/60 p-3.5 text-xs text-foreground"
+            >
+              {pollTicks < AUTO_POLL_MAX_TICKS ? (
+                <span>
+                  Checking Khalti verification automatically every few seconds…
+                  (attempt {pollTicks + 1} of {AUTO_POLL_MAX_TICKS})
+                </span>
+              ) : (
+                <span>
+                  Automatic polling paused after 2 minutes. Click{" "}
+                  <strong>Re-check Payment Status</strong> below to check
+                  again.
+                </span>
+              )}
+            </div>
+          ) : null}
+
           {data.failureReason ? (
-            <div className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
+            <div
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive"
+            >
               {data.failureReason}
             </div>
           ) : null}
@@ -194,7 +254,8 @@ export function PaymentResultClient({
               <Button
                 type="button"
                 disabled={rechecking}
-                onClick={() => void handleRecheck()}
+                onClick={() => void handleRecheck(false)}
+                className="bg-[#5C2D91] text-white hover:bg-[#4A2277]"
               >
                 {rechecking ? (
                   <Loader2 className="mr-1.5 size-4 animate-spin" />
@@ -205,8 +266,15 @@ export function PaymentResultClient({
               </Button>
             ) : null}
 
-            {!isPaid && !isPending ? (
-              <Button asChild>
+            {!isPaid && !isPending && data.bookingConfirmation !== "EXPIRED" ? (
+              <Button
+                asChild
+                className={
+                  data.method === "KHALTI"
+                    ? "bg-[#5C2D91] text-white hover:bg-[#4A2277]"
+                    : undefined
+                }
+              >
                 <Link href={retryHref}>
                   {publicToken || isTenantStaff
                     ? "Try Payment Again"

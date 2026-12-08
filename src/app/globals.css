@@ -145,9 +145,28 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Scoped Khalti checkout theme (never leaks outside payment components) */
+.khalti-theme {
+  --khalti-purple: #5C2D91;
+  --khalti-purple-hover: #4A2277;
+  --khalti-purple-tint: #F6F1FC;
+  --khalti-purple-border: #D9C8EE;
+}
+
+.dark .khalti-theme {
+  --khalti-purple: #8B5CF6;
+  --khalti-purple-hover: #7C3AED;
+  --khalti-purple-tint: #24133D;
+  --khalti-purple-border: #5B21B6;
+}
+
 @media print {
   .no-print {
     display: none !important;
+  }
+  .khalti-print-preserve {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   body {
     background: #ffffff !important;
