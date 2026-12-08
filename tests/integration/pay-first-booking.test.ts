@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
+import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Role } from "@prisma/client";
 import { prisma } from "@/server/db";
+import { handleKhaltiReturnGet } from "@/server/payments/khalti-callback";
 import { getTenantDb } from "@/server/tenant-db";
 import { resolveEffectivePermissions } from "@/server/rbac/permissions";
 import { getDashboardData } from "@/server/queries/analytics";
@@ -18,6 +20,7 @@ import { listDispatchBoard } from "@/server/services/dispatch";
 import {
   finalizeGatewayPaymentPaid,
   initiateKhaltiForShipment,
+  listGatewayPaymentsForAdmin,
   reconcileKhaltiPaymentById,
   reconcileStalePendingPayments,
   updateTenantPaymentSettings,
@@ -574,5 +577,205 @@ describe("Pay-first Khalti booking flow (integration)", () => {
         appBaseUrl: "http://localhost:3000",
       })
     ).rejects.toThrow();
+  });
+
+  it("enforces Pending->Completed atomic event/audit creation, Review flagging on amount mismatch, unique purchaseOrderId, and admin search", async () => {
+    const ship = await createShipment(
+      tenantA.bookingCtx,
+      sampleBookingInput(tenantA, { idempotencyKey: crypto.randomUUID(), weight: 2 }) // 150 NPR = 15000 paisa
+    );
+    const expectedPaisa = 15000;
+    const pidx1 = `pidx_pend_${crypto.randomBytes(4).toString("hex")}`;
+    const pidx2 = `pidx_mismatch_${crypto.randomBytes(4).toString("hex")}`;
+
+    let seq = 0;
+    const init1 = await initiateKhaltiForShipment(
+      {
+        companyId: tenantA.companyId,
+        companySlug: tenantA.slug,
+        shipmentId: ship.id,
+        idempotencyKey: crypto.randomUUID(),
+        initiatedByUserId: tenantA.bookingCtx.userId,
+        appBaseUrl: "https://parcelo.example.com",
+      },
+      async (_u, init) => {
+        seq += 1;
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        expect(String(body.return_url)).toContain("/payments/khalti/return");
+        expect(body.amount).toBe(expectedPaisa);
+        return new Response(
+          JSON.stringify({
+            pidx: pidx1,
+            payment_url: `https://test-pay.khalti.com/?pidx=${pidx1}`,
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+            expires_in: 3600,
+          }),
+          { status: 200 }
+        );
+      }
+    );
+
+    const dbRowAfterInit = await prisma.gatewayPayment.findUniqueOrThrow({
+      where: { id: init1.paymentId },
+    });
+    expect(dbRowAfterInit.purchaseOrderId).toBeTruthy();
+    expect(dbRowAfterInit.txStatus).toBe("INITIATED");
+    expect(dbRowAfterInit.rawInitJson).toBeTruthy();
+
+    // Pending lookup must keep booking PENDING_PAYMENT
+    const pendingRes = await reconcileKhaltiPaymentById(
+      init1.paymentId,
+      { callbackPidx: pidx1, callbackMobile: "9800000001" },
+      async () =>
+        new Response(
+          JSON.stringify({
+            pidx: pidx1,
+            total_amount: expectedPaisa,
+            status: "Pending",
+            transaction_id: null,
+            fee: 0,
+            refunded: false,
+          }),
+          { status: 200 }
+        )
+    );
+    expect(pendingRes.status).toBe("PENDING");
+    const stillUnconfirmed = await prisma.shipment.findUniqueOrThrow({
+      where: { id: ship.id },
+    });
+    expect(stillUnconfirmed.bookingConfirmation).toBe("PENDING_PAYMENT");
+
+    // Amount mismatch on second attempt must flag REVIEW & hold shipment
+    const init2 = await initiateKhaltiForShipment(
+      {
+        companyId: tenantA.companyId,
+        companySlug: tenantA.slug,
+        shipmentId: ship.id,
+        idempotencyKey: crypto.randomUUID(),
+        initiatedByUserId: tenantA.bookingCtx.userId,
+        appBaseUrl: "https://parcelo.example.com",
+      },
+      async () => {
+        seq += 1;
+        return new Response(
+          JSON.stringify({
+            pidx: pidx2,
+            payment_url: `https://test-pay.khalti.com/?pidx=${pidx2}`,
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+            expires_in: 3600,
+          }),
+          { status: 200 }
+        );
+      }
+    );
+    expect(seq).toBe(2);
+    const dbRow2 = await prisma.gatewayPayment.findUniqueOrThrow({
+      where: { id: init2.paymentId },
+    });
+    expect(dbRow2.purchaseOrderId).not.toBe(dbRowAfterInit.purchaseOrderId);
+
+    const mismatchRes = await reconcileKhaltiPaymentById(
+      init2.paymentId,
+      { callbackPidx: pidx2 },
+      async () =>
+        new Response(
+          JSON.stringify({
+            pidx: pidx2,
+            total_amount: 1000, // tampered vs 15000 expected
+            status: "Completed",
+            transaction_id: "tx_mismatch_99",
+            fee: 0,
+            refunded: false,
+          }),
+          { status: 200 }
+        )
+    );
+    expect(mismatchRes.status).toBe("REVIEW");
+    const flaggedRow = await prisma.gatewayPayment.findUniqueOrThrow({
+      where: { id: init2.paymentId },
+    });
+    expect(flaggedRow.status).toBe("REVIEW");
+    expect(flaggedRow.txStatus).toBe("REVIEW");
+    const heldShip = await prisma.shipment.findUniqueOrThrow({
+      where: { id: ship.id },
+    });
+    expect(heldShip.bookingConfirmation).toBe("PENDING_PAYMENT");
+
+    // First attempt completes -> atomic shipment event ("Payment received"), audit log, txStatus COMPLETED
+    const khaltiTxnId = `tx_atomic_${crypto.randomBytes(4).toString("hex")}`;
+    await reconcileKhaltiPaymentById(
+      init1.paymentId,
+      { callbackPidx: pidx1, callbackMobile: "9800000001" },
+      async () =>
+        new Response(
+          JSON.stringify({
+            pidx: pidx1,
+            total_amount: expectedPaisa,
+            status: "Completed",
+            transaction_id: khaltiTxnId,
+            fee: 150,
+            refunded: false,
+          }),
+          { status: 200 }
+        )
+    );
+
+    // Hit duplicate callback cleanly -> zero duplicate events or audit logs
+    await reconcileKhaltiPaymentById(init1.paymentId, { callbackPidx: pidx1 });
+
+    const [paidRow, shipEvents, auditLogs, adminList] = await Promise.all([
+      prisma.gatewayPayment.findUniqueOrThrow({ where: { id: init1.paymentId } }),
+      prisma.shipmentEvent.findMany({
+        where: { shipmentId: ship.id, remarks: { contains: "Payment received" } },
+      }),
+      prisma.auditLog.findMany({
+        where: {
+          companyId: tenantA.companyId,
+          entityId: init1.paymentId,
+          action: "payment.completed",
+        },
+      }),
+      listGatewayPaymentsForAdmin(tenantA.adminCtx, {
+        q: pidx1,
+        method: "KHALTI",
+        status: "PAID",
+      }),
+    ]);
+
+    expect(paidRow.status).toBe("PAID");
+    expect(paidRow.txStatus).toBe("COMPLETED");
+    expect(paidRow.khaltiTransactionId).toBe(khaltiTxnId);
+    expect(paidRow.fee).toBe(150);
+    expect(paidRow.payerMobile).toMatch(/^98X+001$/);
+    expect(paidRow.rawLookupJson).toBeTruthy();
+    expect(shipEvents).toHaveLength(1);
+    expect(auditLogs).toHaveLength(1);
+    expect(adminList.some((i) => i.id === init1.paymentId)).toBe(true);
+
+    // Cross-tenant admin query never exposes tenantA pidx
+    const tenantBList = await listGatewayPaymentsForAdmin(tenantB.adminCtx, {
+      q: pidx1,
+    });
+    expect(tenantBList).toHaveLength(0);
+
+    // Callback tampering: forged query status=Completed with unknown or missing pidx is ignored safely
+    const forgedMissingPidx = await handleKhaltiReturnGet(
+      new NextRequest(
+        "http://localhost:3000/payments/khalti/return?status=Completed&total_amount=15000&purchase_order_id=" +
+          dbRowAfterInit.purchaseOrderId
+      )
+    );
+    expect(forgedMissingPidx.headers.get("location")).toContain(
+      "/pay/result/invalid"
+    );
+
+    const forgedUnknownPidx = await handleKhaltiReturnGet(
+      new NextRequest(
+        "http://localhost:3000/payments/khalti/return?pidx=forged_unknown_pidx_999&status=Completed&total_amount=15000"
+      )
+    );
+    expect(forgedUnknownPidx.headers.get("location")).toContain(
+      "/pay/result/not-found"
+    );
   });
 });

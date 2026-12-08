@@ -1,12 +1,14 @@
 import "server-only";
-import type { GatewayPaymentStatus, PaymentGatewayMode } from "@prisma/client";
+import type {
+  GatewayPaymentStatus,
+  KhaltiTransactionStatus,
+  PaymentGatewayMode,
+} from "@prisma/client";
 import { AppError, ValidationError } from "@/server/errors";
 
 /**
  * Official Khalti ePayment (KPG-2 Web Checkout) endpoints & rules verified from:
  * - https://docs.khalti.com/khalti-epayment/
- * - https://docs.khalti.com/getting-started/
- * - https://docs.khalti.com/gotchas/
  */
 export const KHALTI_ENDPOINTS: Record<PaymentGatewayMode, string> = {
   SANDBOX: "https://dev.khalti.com/api/v2",
@@ -16,7 +18,15 @@ export const KHALTI_ENDPOINTS: Record<PaymentGatewayMode, string> = {
 /** Minimum payable amount documented by Khalti: Rs. 10 = 1000 paisa. */
 export const KHALTI_MIN_AMOUNT_PAISA = 1000;
 
+/** Default Khalti payment link expiration documented for production (60 minutes). */
+export const KHALTI_PRODUCTION_LINK_EXPIRY_MINUTES = 60;
+
 export type FetchLike = typeof fetch;
+
+export interface KhaltiAmountBreakdownItem {
+  label: string;
+  amount: number;
+}
 
 export interface KhaltiInitiateRequest {
   mode: PaymentGatewayMode;
@@ -31,6 +41,8 @@ export interface KhaltiInitiateRequest {
     email?: string | null;
     phone?: string | null;
   };
+  amountBreakdown?: KhaltiAmountBreakdownItem[];
+  merchantMeta?: Record<string, string>;
 }
 
 export interface KhaltiInitiateResponse {
@@ -38,6 +50,7 @@ export interface KhaltiInitiateResponse {
   payment_url: string;
   expires_at: string;
   expires_in: number;
+  rawResponse?: Record<string, unknown>;
 }
 
 export interface KhaltiLookupResponse {
@@ -47,6 +60,7 @@ export interface KhaltiLookupResponse {
   transaction_id: string | null;
   fee: number;
   refunded: boolean;
+  rawResponse?: Record<string, unknown>;
 }
 
 export function formatKhaltiAuthHeader(rawSecretKey: string): string {
@@ -54,7 +68,33 @@ export function formatKhaltiAuthHeader(rawSecretKey: string): string {
   if (!cleaned) {
     throw new ValidationError("Khalti secret key is not configured");
   }
-  return `Key ${cleaned}`;
+  return `key ${cleaned}`;
+}
+
+function assertValidKhaltiUrl(rawUrl: string, fieldName: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new ValidationError(`Invalid ${fieldName} URL for Khalti checkout.`);
+  }
+
+  const isLocalhost =
+    parsed.hostname === "localhost" ||
+    parsed.hostname === "127.0.0.1" ||
+    parsed.hostname === "::1";
+
+  if (
+    process.env.NODE_ENV === "production" &&
+    !isLocalhost &&
+    parsed.protocol !== "https:"
+  ) {
+    throw new ValidationError(
+      `Khalti requires an HTTPS ${fieldName} in production.`
+    );
+  }
+
+  return parsed.toString();
 }
 
 function extractKhaltiErrorMessage(
@@ -93,6 +133,32 @@ export async function initiateKhaltiPayment(
     );
   }
 
+  const returnUrl = assertValidKhaltiUrl(params.returnUrl, "return_url");
+  const websiteUrl = assertValidKhaltiUrl(params.websiteUrl, "website_url");
+
+  if (!params.purchaseOrderId.trim() || !params.purchaseOrderName.trim()) {
+    throw new ValidationError(
+      "Purchase order ID and name are required to initiate Khalti checkout."
+    );
+  }
+
+  if (params.amountBreakdown && params.amountBreakdown.length > 0) {
+    let breakdownSum = 0;
+    for (const item of params.amountBreakdown) {
+      if (!Number.isInteger(item.amount) || item.amount < 0) {
+        throw new ValidationError(
+          `Invalid amount breakdown entry for "${item.label}".`
+        );
+      }
+      breakdownSum += item.amount;
+    }
+    if (breakdownSum !== params.amountPaisa) {
+      throw new ValidationError(
+        "Amount Breakdown mismatch: line items do not equal total amount in paisa."
+      );
+    }
+  }
+
   const baseUrl = KHALTI_ENDPOINTS[params.mode];
   const customerInfo: Record<string, string> = {};
   if (params.customerInfo?.name?.trim()) {
@@ -105,15 +171,28 @@ export async function initiateKhaltiPayment(
     customerInfo.phone = params.customerInfo.phone.trim();
   }
 
+  const merchantExtras: Record<string, string> = {};
+  if (params.merchantMeta) {
+    for (const [key, value] of Object.entries(params.merchantMeta)) {
+      if (!value?.trim()) continue;
+      const safeKey = key.startsWith("merchant_") ? key : `merchant_${key}`;
+      merchantExtras[safeKey] = value.trim();
+    }
+  }
+
   const payload: Record<string, unknown> = {
-    return_url: params.returnUrl,
-    website_url: params.websiteUrl,
+    return_url: returnUrl,
+    website_url: websiteUrl,
     amount: params.amountPaisa,
-    purchase_order_id: params.purchaseOrderId,
-    purchase_order_name: params.purchaseOrderName,
+    purchase_order_id: params.purchaseOrderId.trim(),
+    purchase_order_name: params.purchaseOrderName.trim(),
     ...(Object.keys(customerInfo).length > 0
       ? { customer_info: customerInfo }
       : {}),
+    ...(params.amountBreakdown && params.amountBreakdown.length > 0
+      ? { amount_breakdown: params.amountBreakdown }
+      : {}),
+    ...merchantExtras,
   };
 
   let res: Response;
@@ -128,7 +207,12 @@ export async function initiateKhaltiPayment(
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),
     });
-  } catch {
+  } catch (err) {
+    console.error("[Khalti Initiate Network Error]", {
+      mode: params.mode,
+      purchaseOrderId: params.purchaseOrderId,
+      message: err instanceof Error ? err.message : String(err),
+    });
     throw new AppError(
       "Unable to reach Khalti payment gateway. Please try again.",
       "GATEWAY_UNAVAILABLE",
@@ -144,12 +228,29 @@ export async function initiateKhaltiPayment(
   }
 
   if (!res.ok) {
+    const obj =
+      body && typeof body === "object"
+        ? (body as Record<string, unknown>)
+        : null;
     const msg = extractKhaltiErrorMessage(body, res.status);
+    console.error("[Khalti Initiate Error]", {
+      mode: params.mode,
+      purchaseOrderId: params.purchaseOrderId,
+      httpStatus: res.status,
+      errorKey: typeof obj?.error_key === "string" ? obj.error_key : undefined,
+      detail: msg,
+    });
+
     if (res.status === 401) {
       throw new AppError(
-        "Khalti authentication failed. Check the configured Khalti secret key and sandbox/live mode.",
+        "Khalti payment gateway authentication failed. Please contact the courier administrator.",
         "GATEWAY_AUTH_ERROR",
         502
+      );
+    }
+    if (obj?.error_key === "validation_error") {
+      throw new ValidationError(
+        `Unable to start Khalti checkout (${msg}).`
       );
     }
     throw new ValidationError(`Khalti could not start payment: ${msg}`);
@@ -176,8 +277,17 @@ export async function initiateKhaltiPayment(
     expires_at:
       typeof data.expires_at === "string"
         ? data.expires_at
-        : new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-    expires_in: typeof data.expires_in === "number" ? data.expires_in : 3600,
+        : new Date(
+            Date.now() + KHALTI_PRODUCTION_LINK_EXPIRY_MINUTES * 60 * 1000
+          ).toISOString(),
+    expires_in:
+      typeof data.expires_in === "number"
+        ? data.expires_in
+        : KHALTI_PRODUCTION_LINK_EXPIRY_MINUTES * 60,
+    rawResponse:
+      body && typeof body === "object"
+        ? (body as Record<string, unknown>)
+        : undefined,
   };
 }
 
@@ -212,7 +322,12 @@ export async function lookupKhaltiPayment(
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),
     });
-  } catch {
+  } catch (err) {
+    console.error("[Khalti Lookup Network Error]", {
+      mode: params.mode,
+      pidx: params.pidx,
+      message: err instanceof Error ? err.message : String(err),
+    });
     throw new AppError(
       "Unable to reach Khalti verification service. Please try again.",
       "GATEWAY_UNAVAILABLE",
@@ -235,6 +350,13 @@ export async function lookupKhaltiPayment(
     typeof candidate.pidx === "string";
 
   if (!res.ok && !hasLookupStatus) {
+    const msg = extractKhaltiErrorMessage(body, res.status);
+    console.error("[Khalti Lookup Error]", {
+      mode: params.mode,
+      pidx: params.pidx,
+      httpStatus: res.status,
+      detail: msg,
+    });
     if (res.status === 401) {
       throw new AppError(
         "Khalti verification failed due to invalid credentials.",
@@ -242,7 +364,6 @@ export async function lookupKhaltiPayment(
         502
       );
     }
-    const msg = extractKhaltiErrorMessage(body, res.status);
     throw new AppError(
       `Khalti verification error: ${msg}`,
       "GATEWAY_LOOKUP_ERROR",
@@ -267,19 +388,21 @@ export async function lookupKhaltiPayment(
       candidate.transaction_id.length > 0
         ? candidate.transaction_id
         : null,
-    fee: Number(candidate.fee ?? 0),
+    fee: Number.isFinite(Number(candidate.fee)) ? Number(candidate.fee) : 0,
     refunded: Boolean(candidate.refunded),
+    rawResponse: candidate,
   };
 }
 
 export interface MappedKhaltiStatus {
   status: GatewayPaymentStatus;
+  txStatus: KhaltiTransactionStatus;
   failureReason: string | null;
 }
 
 /**
- * Maps official Khalti lookup payloads to our internal GatewayPaymentStatus,
- * enforcing exact pidx, integer paisa amount, and non-refunded checks before PAID.
+ * Maps official Khalti lookup payloads to our internal statuses,
+ * enforcing exact pidx, integer paisa amount, and non-refunded checks before COMPLETED/PAID.
  */
 export function evaluateKhaltiLookupResult(params: {
   lookup: KhaltiLookupResponse;
@@ -290,8 +413,9 @@ export function evaluateKhaltiLookupResult(params: {
 
   if (lookup.pidx !== expectedPidx) {
     return {
-      status: "FAILED",
-      failureReason: "Khalti lookup pidx mismatch.",
+      status: "REVIEW",
+      txStatus: "REVIEW",
+      failureReason: "Khalti lookup pidx mismatch — flagged for manual review.",
     };
   }
 
@@ -304,7 +428,11 @@ export function evaluateKhaltiLookupResult(params: {
   ) {
     return {
       status: "REFUNDED",
-      failureReason: null,
+      txStatus: "REFUNDED",
+      failureReason:
+        normalized === "partially refunded"
+          ? "Payment was partially refunded on Khalti."
+          : null,
     };
   }
 
@@ -314,19 +442,30 @@ export function evaluateKhaltiLookupResult(params: {
       lookup.total_amount !== expectedAmountPaisa
     ) {
       return {
-        status: "FAILED",
-        failureReason: `Amount mismatch: expected ${expectedAmountPaisa} paisa, Khalti reported ${lookup.total_amount} paisa.`,
+        status: "REVIEW",
+        txStatus: "REVIEW",
+        failureReason: `Amount mismatch: expected ${expectedAmountPaisa} paisa, Khalti reported ${lookup.total_amount} paisa — held for manual review.`,
       };
     }
     return {
       status: "PAID",
+      txStatus: "COMPLETED",
       failureReason: null,
     };
   }
 
-  if (normalized === "pending" || normalized === "initiated") {
+  if (normalized === "initiated") {
     return {
       status: "PENDING",
+      txStatus: "INITIATED",
+      failureReason: null,
+    };
+  }
+
+  if (normalized === "pending") {
+    return {
+      status: "PENDING",
+      txStatus: "PENDING",
       failureReason: null,
     };
   }
@@ -334,6 +473,7 @@ export function evaluateKhaltiLookupResult(params: {
   if (normalized === "user canceled" || normalized === "canceled") {
     return {
       status: "CANCELLED",
+      txStatus: "CANCELED",
       failureReason: "Payment was cancelled by the payer on Khalti.",
     };
   }
@@ -341,6 +481,7 @@ export function evaluateKhaltiLookupResult(params: {
   if (normalized === "expired") {
     return {
       status: "EXPIRED",
+      txStatus: "EXPIRED",
       failureReason: "Khalti payment session expired before completion.",
     };
   }
@@ -348,27 +489,34 @@ export function evaluateKhaltiLookupResult(params: {
   if (normalized === "failed") {
     return {
       status: "FAILED",
+      txStatus: "FAILED",
       failureReason: "Khalti reported the payment as failed.",
     };
   }
 
   // Per official Khalti docs: "For status other than these, hold the transaction and contact KHALTI team."
   return {
-    status: "PENDING",
-    failureReason: `Unrecognized Khalti status "${lookup.status}" — held for review.`,
+    status: "REVIEW",
+    txStatus: "REVIEW",
+    failureReason: `Unrecognized Khalti status "${lookup.status}" — held for manual review.`,
   };
 }
 
 /**
  * Verifies that a Khalti secret key authenticates against the selected environment
- * without creating a payment session, using a non-existent probe pidx on /epayment/lookup/.
- * - 401 -> invalid secret key
- * - 400 validation_error ("Not found.") -> credentials authenticated cleanly!
+ * without creating a payment session, using a deliberately fake pidx on /epayment/lookup/.
+ * - 401 -> "Invalid token." -> credentials rejected
+ * - 404 (or 400 validation_error) "Not found." -> credentials valid ("Connected")
  */
 export async function testKhaltiCredentials(
   params: { mode: PaymentGatewayMode; secretKey: string },
   fetchFn: FetchLike = fetch
-): Promise<{ ok: true; mode: PaymentGatewayMode; endpoint: string }> {
+): Promise<{
+  ok: true;
+  statusLabel: "Connected";
+  mode: PaymentGatewayMode;
+  endpoint: string;
+}> {
   const baseUrl = KHALTI_ENDPOINTS[params.mode];
   let res: Response;
   try {
@@ -398,21 +546,32 @@ export async function testKhaltiCredentials(
   }
 
   if (res.status === 401 || res.status === 403) {
+    const detail =
+      typeof body?.detail === "string" ? ` (${body.detail})` : "";
     throw new ValidationError(
-      `Khalti rejected the secret key for ${params.mode} mode (HTTP ${res.status}).`
+      `Invalid Khalti token for ${params.mode} mode${detail}.`
     );
   }
 
-  // Khalti returns 400 { detail: "Not found.", error_key: "validation_error" } when auth succeeds
-  if (
-    res.ok ||
-    (res.status === 400 && body?.error_key === "validation_error")
-  ) {
-    return { ok: true, mode: params.mode, endpoint: baseUrl };
+  const detailLower =
+    typeof body?.detail === "string" ? body.detail.toLowerCase() : "";
+  const isNotFoundProbe =
+    (res.status === 404 && (!detailLower || detailLower.includes("not found"))) ||
+    (res.status === 400 &&
+      body?.error_key === "validation_error" &&
+      detailLower.includes("not found"));
+
+  if (isNotFoundProbe) {
+    return {
+      ok: true,
+      statusLabel: "Connected",
+      mode: params.mode,
+      endpoint: baseUrl,
+    };
   }
 
   throw new AppError(
-    `Unexpected response from Khalti (${res.status}).`,
+    `Unexpected response from Khalti (${res.status})${typeof body?.detail === "string" ? `: ${body.detail}` : "."}`,
     "GATEWAY_LOOKUP_ERROR",
     502
   );

@@ -20,9 +20,15 @@ export async function GET(request: Request) {
   }
 
   try {
+    const url = new URL(request.url);
+    const rawMinAge = Number(url.searchParams.get("minAgeMinutes"));
+    const minAgeMinutes =
+      Number.isFinite(rawMinAge) && rawMinAge >= 1
+        ? Math.min(1440, Math.floor(rawMinAge))
+        : 5;
     const summary = await reconcileStalePendingPayments({
       batchSize: 40,
-      minAgeMinutes: 5,
+      minAgeMinutes,
     });
     return NextResponse.json({ ok: true, ...summary });
   } catch (err) {

@@ -19,13 +19,13 @@ describe("Khalti ePayment (KPG-2) core client & public payment link tokens", () 
     }
   });
 
-  it("formats Authorization header as 'Key <secret>' and strips duplicate prefix", () => {
+  it("formats Authorization header as 'key <secret>' and strips duplicate prefix", () => {
     expect(formatKhaltiAuthHeader("05bf95cc57244045b8df5fad06748dab")).toBe(
-      "Key 05bf95cc57244045b8df5fad06748dab"
+      "key 05bf95cc57244045b8df5fad06748dab"
     );
     expect(
-      formatKhaltiAuthHeader("  key live_secret_key_68791341fdd94846a146f0457ff7b455 ")
-    ).toBe("Key live_secret_key_68791341fdd94846a146f0457ff7b455");
+      formatKhaltiAuthHeader("  Key live_secret_key_68791341fdd94846a146f0457ff7b455 ")
+    ).toBe("key live_secret_key_68791341fdd94846a146f0457ff7b455");
   });
 
   it("enforces Khalti minimum amount of 1000 paisa (NPR 10) and posts integer paisa to sandbox endpoint", async () => {
@@ -79,11 +79,51 @@ describe("Khalti ePayment (KPG-2) core client & public payment link tokens", () 
     expect(capturedUrl).toBe(
       "https://dev.khalti.com/api/v2/epayment/initiate/"
     );
-    expect(capturedAuth).toBe("Key 05bf95cc57244045b8df5fad06748dab");
+    expect(capturedAuth).toBe("key 05bf95cc57244045b8df5fad06748dab");
     expect(capturedBody.amount).toBe(1300);
     expect(capturedBody.purchase_order_id).toBe("pay_123");
     expect(res.pidx).toBe("bZQLD9wRVWo4CdESSfuSsB");
     expect(res.payment_url).toContain("test-pay.khalti.com");
+
+    // Rejects mismatched amountBreakdown before hitting gateway
+    await expect(
+      initiateKhaltiPayment({
+        mode: "SANDBOX",
+        secretKey: "05bf95cc57244045b8df5fad06748dab",
+        returnUrl: "https://example.com/payments/khalti/return",
+        websiteUrl: "https://example.com",
+        amountPaisa: 1300,
+        purchaseOrderId: "pay_124",
+        purchaseOrderName: "Shipment PRC2612000002",
+        amountBreakdown: [
+          { label: "Freight", amount: 1000 },
+          { label: "Handling", amount: 200 },
+        ],
+      })
+    ).rejects.toThrow(/Amount Breakdown mismatch/i);
+
+    // Surfaces Khalti validation_error cleanly
+    await expect(
+      initiateKhaltiPayment(
+        {
+          mode: "SANDBOX",
+          secretKey: "05bf95cc57244045b8df5fad06748dab",
+          returnUrl: "https://example.com/payments/khalti/return",
+          websiteUrl: "https://example.com",
+          amountPaisa: 1300,
+          purchaseOrderId: "pay_125",
+          purchaseOrderName: "Shipment PRC2612000003",
+        },
+        async () =>
+          new Response(
+            JSON.stringify({
+              return_url: ["Enter a valid URL."],
+              error_key: "validation_error",
+            }),
+            { status: 400 }
+          )
+      )
+    ).rejects.toThrow(/return_url: Enter a valid URL/i);
   });
 
   it("handles Khalti lookup HTTP 200 Completed and HTTP 400 User canceled / Expired responses", async () => {
@@ -117,7 +157,7 @@ describe("Khalti ePayment (KPG-2) core client & public payment link tokens", () 
     });
     expect(canceledMapped.status).toBe("CANCELLED");
 
-    // Amount mismatch on Completed must reject -> FAILED
+    // Amount mismatch on Completed must NOT mark paid -> REVIEW
     const tamperedAmount = evaluateKhaltiLookupResult({
       lookup: {
         pidx: "HT6o6PEZRWFJ5ygavzHWd5",
@@ -130,10 +170,43 @@ describe("Khalti ePayment (KPG-2) core client & public payment link tokens", () 
       expectedPidx: "HT6o6PEZRWFJ5ygavzHWd5",
       expectedAmountPaisa: 2500,
     });
-    expect(tamperedAmount.status).toBe("FAILED");
+    expect(tamperedAmount.status).toBe("REVIEW");
+    expect(tamperedAmount.txStatus).toBe("REVIEW");
     expect(tamperedAmount.failureReason).toMatch(/Amount mismatch/i);
 
-    // Exact match -> PAID
+    // Unknown status must hold transaction -> REVIEW
+    const unknownStatus = evaluateKhaltiLookupResult({
+      lookup: {
+        pidx: "HT6o6PEZRWFJ5ygavzHWd5",
+        total_amount: 2500,
+        status: "OnHoldReview",
+        transaction_id: null,
+        fee: 0,
+        refunded: false,
+      },
+      expectedPidx: "HT6o6PEZRWFJ5ygavzHWd5",
+      expectedAmountPaisa: 2500,
+    });
+    expect(unknownStatus.status).toBe("REVIEW");
+    expect(unknownStatus.txStatus).toBe("REVIEW");
+
+    // Initiated vs Pending distinct txStatus
+    expect(
+      evaluateKhaltiLookupResult({
+        lookup: {
+          pidx: "HT6o6PEZRWFJ5ygavzHWd5",
+          total_amount: 2500,
+          status: "Initiated",
+          transaction_id: null,
+          fee: 0,
+          refunded: false,
+        },
+        expectedPidx: "HT6o6PEZRWFJ5ygavzHWd5",
+        expectedAmountPaisa: 2500,
+      })
+    ).toMatchObject({ status: "PENDING", txStatus: "INITIATED" });
+
+    // Exact match -> PAID / COMPLETED
     const validPaid = evaluateKhaltiLookupResult({
       lookup: {
         pidx: "HT6o6PEZRWFJ5ygavzHWd5",
@@ -147,6 +220,7 @@ describe("Khalti ePayment (KPG-2) core client & public payment link tokens", () 
       expectedAmountPaisa: 2500,
     });
     expect(validPaid.status).toBe("PAID");
+    expect(validPaid.txStatus).toBe("COMPLETED");
     expect(validPaid.failureReason).toBeNull();
 
     // Expired & Refunded mappings
@@ -182,16 +256,29 @@ describe("Khalti ePayment (KPG-2) core client & public payment link tokens", () 
   });
 
   it("tests Khalti credentials cleanly via lookup probe", async () => {
-    const okProbe: typeof fetch = async () =>
+    const okProbe404: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({ detail: "Not found." }),
+        { status: 404 }
+      );
+    const res404 = await testKhaltiCredentials(
+      { mode: "SANDBOX", secretKey: "05bf95cc57244045b8df5fad06748dab" },
+      okProbe404
+    );
+    expect(res404.ok).toBe(true);
+    expect(res404.statusLabel).toBe("Connected");
+
+    const okProbe400: typeof fetch = async () =>
       new Response(
         JSON.stringify({ detail: "Not found.", error_key: "validation_error" }),
         { status: 400 }
       );
-    const res = await testKhaltiCredentials(
+    const res400 = await testKhaltiCredentials(
       { mode: "SANDBOX", secretKey: "05bf95cc57244045b8df5fad06748dab" },
-      okProbe
+      okProbe400
     );
-    expect(res.ok).toBe(true);
+    expect(res400.ok).toBe(true);
+    expect(res400.statusLabel).toBe("Connected");
 
     const badProbe: typeof fetch = async () =>
       new Response(
@@ -200,7 +287,7 @@ describe("Khalti ePayment (KPG-2) core client & public payment link tokens", () 
       );
     await expect(
       testKhaltiCredentials({ mode: "SANDBOX", secretKey: "wrong" }, badProbe)
-    ).rejects.toThrow(/rejected/i);
+    ).rejects.toThrow(/Invalid/i);
   });
 
   it("signs, verifies, and rejects expired or tampered public payment tokens", () => {

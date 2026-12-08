@@ -185,3 +185,21 @@ Before deploying Parcelo to a public production environment, verify and configur
 2. **Object Storage (`STORAGE_PROVIDER`)**: File uploads default to `LocalStorageProvider` (`./storage/uploads`, outside `public/`) in development and `VercelBlobStorageProvider` (`@vercel/blob`) in production, or can be explicitly selected via `STORAGE_PROVIDER="local" | "vercel-blob"`. On Vercel, connect a Vercel Blob store (`BLOB_READ_WRITE_TOKEN`, `BLOB_ACCESS="private"` or `"public"` matching your store). All uploaded files are validated by magic bytes (JPEG, PNG, WEBP, PDF; SVG disallowed) and served through `/api/files/[id]` after tenant/ownership authorization.
 3. **Distributed Rate Limiting**: The built-in sliding-window rate limiter is in-memory per Node process. Use Redis-backed rate limiting when running multiple application instances.
 4. **PostgreSQL Row-Level Security (RLS) & Backups**: Application-level tenant scoping is enforced via `getTenantDb(companyId)`. Adding PostgreSQL RLS policies and automated `pg_dump` / point-in-time recovery backups is recommended for defense in depth.
+
+---
+
+## Khalti ePayment (KPG-2 Web Checkout) Operations & Test Checklist
+
+1. **Environment Variables**:
+   - `APP_URL`: Public HTTPS origin in production (used for Khalti `website_url` and `/payments/khalti/return` callback URL).
+   - `APP_ENCRYPTION_KEY`: 32-byte base64 key used to encrypt each tenant's Khalti `live_secret_key` with AES-256-GCM.
+   - `CRON_SECRET`: Shared bearer token required by `GET /api/cron/payments/reconcile` for background reconciliation of stale `PENDING`/`INITIATED` Khalti payments (Vercel Hobby runs daily via `vercel.json`; Pro plans or external cron callers can hit `?minAgeMinutes=5` every few minutes with `Authorization: Bearer $CRON_SECRET`).
+   - Note: Per Khalti docs, **production Khalti payment links expire in 60 minutes by default**.
+
+2. **Manual Sandbox Verification Checklist**:
+   - Go to **Settings → Payments**, choose **Sandbox (`dev.khalti.com`)**, paste your sandbox `live_secret_key` from `test-admin.khalti.com`, and click **Test Connection** (expects **Connected**). Save settings with **Khalti** and **Require online payment before booking is confirmed** enabled.
+   - Book a domestic `NPR` shipment >= `NPR 10.00` (1,000 paisa) and click **Confirm & Book Shipment**. Verify the post-booking payment screen appears (`Awaiting payment`) and the shipment is excluded from `/dashboard` revenue and `/c/<slug>/track` until paid.
+   - Click **Pay with Khalti** and sign in on Khalti Sandbox with documented test wallet IDs (`9800000000`–`9800000005`), MPIN `1111`, and OTP `987654`:
+     - **Success path**: Complete payment -> returns to `/payments/khalti/return` -> verifies via `POST /epayment/lookup/` -> marks shipment **Confirmed** & **Paid**, adds `"Payment received"` tracking event, and shows printable receipt.
+     - **Cancel path**: Cancel on Khalti -> returns with `CANCELLED`, shipment stays `Awaiting payment`, click **Pay again** to start a new `purchase_order_id` attempt on the same shipment.
+     - **Tamper & Admin Review check**: Re-check pending/expired/review payments under **Payments** (`/payments`) with status/method/date filters, `tracking #` / `pidx` search, detail modal, and **Re-check status**.

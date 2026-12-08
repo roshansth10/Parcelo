@@ -6,7 +6,9 @@ import type {
   BookingConfirmation,
   GatewayPaymentMethod,
   GatewayPaymentStatus,
+  KhaltiTransactionStatus,
   PaymentGatewayMode,
+  Prisma,
   ShipmentOnlinePaymentStatus,
   SupportedNepalBank,
 } from "@prisma/client";
@@ -285,11 +287,24 @@ export async function updateTenantPaymentSettings(
   return getPaymentSettingsForAdmin(ctx);
 }
 
+function maskPayerMobile(raw?: string | null): string | null {
+  const cleaned = raw?.trim();
+  if (!cleaned) return null;
+  if (cleaned.includes("X") || cleaned.includes("*")) {
+    return cleaned.slice(0, 32);
+  }
+  const digits = cleaned.replace(/[^\d+]/g, "");
+  if (digits.length >= 8) {
+    return `${digits.slice(0, 2)}${"X".repeat(digits.length - 5)}${digits.slice(-3)}`;
+  }
+  return cleaned.slice(0, 32);
+}
+
 export async function testTenantKhaltiGateway(
   ctx: TenantAuthContext,
   params?: { mode?: PaymentGatewayMode; unsavedSecretKey?: string },
   fetchFn?: FetchLike
-): Promise<{ mode: PaymentGatewayMode; endpoint: string }> {
+): Promise<{ statusLabel: "Connected"; mode: PaymentGatewayMode; endpoint: string }> {
   assertPermission(ctx, "settings.manage");
   const resolved = await resolveTenantPaymentConfig(ctx.companyId);
   const mode = params?.mode ?? resolved.mode;
@@ -303,7 +318,11 @@ export async function testTenantKhaltiGateway(
   }
 
   const res = await testKhaltiCredentials({ mode, secretKey }, fetchFn);
-  return { mode: res.mode, endpoint: res.endpoint };
+  return {
+    statusLabel: res.statusLabel,
+    mode: res.mode,
+    endpoint: res.endpoint,
+  };
 }
 
 export interface BankAccountDTO {
@@ -522,6 +541,11 @@ export async function finalizeGatewayPaymentPaid(params: {
   paymentId: string;
   companyId: string;
   providerRef?: string | null;
+  khaltiTransactionId?: string | null;
+  txStatus?: KhaltiTransactionStatus | null;
+  payerMobile?: string | null;
+  fee?: number | null;
+  rawLookupJson?: Prisma.InputJsonValue;
   verifiedByUserId?: string | null;
   eventSource: string;
   eventMeta?: Record<string, unknown>;
@@ -540,6 +564,10 @@ export async function finalizeGatewayPaymentPaid(params: {
                   id: true,
                   companyId: true,
                   trackingNumber: true,
+                  currentStatus: true,
+                  originBranchId: true,
+                  currentBranchId: true,
+                  originCity: true,
                   totalAmount: true,
                   amountPaid: true,
                   currency: true,
@@ -596,6 +624,8 @@ export async function finalizeGatewayPaymentPaid(params: {
           }
 
           const now = new Date();
+          const khaltiTxnId =
+            params.khaltiTransactionId ?? payment.khaltiTransactionId ?? null;
           // Atomic conditional claim guarantees at most one concurrent callback
           // transitions this payment row (and via paidShipmentLock, this shipment) to PAID.
           const claimed = await tx.gatewayPayment.updateMany({
@@ -606,9 +636,18 @@ export async function finalizeGatewayPaymentPaid(params: {
             },
             data: {
               status: "PAID",
+              txStatus:
+                params.txStatus ??
+                (payment.method === "KHALTI" ? "COMPLETED" : payment.txStatus),
               paidShipmentLock: payment.shipmentId,
               paidAt: now,
               providerRef: params.providerRef ?? payment.providerRef,
+              ...(khaltiTxnId ? { khaltiTransactionId: khaltiTxnId } : {}),
+              ...(params.payerMobile ? { payerMobile: params.payerMobile } : {}),
+              ...(typeof params.fee === "number" ? { fee: params.fee } : {}),
+              ...(params.rawLookupJson !== undefined
+                ? { rawLookupJson: params.rawLookupJson }
+                : {}),
               verifiedByUserId:
                 params.verifiedByUserId ?? payment.verifiedByUserId,
               failureReason: null,
@@ -678,6 +717,43 @@ export async function finalizeGatewayPaymentPaid(params: {
                 payment.method === "BANK_TRANSFER"
                   ? "BANK_TRANSFER"
                   : "DIGITAL_WALLET",
+            },
+          });
+
+          const methodLabel =
+            payment.method === "BANK_TRANSFER" ? "Bank Transfer" : "Khalti";
+
+          await tx.shipmentEvent.create({
+            data: {
+              companyId: payment.companyId,
+              shipmentId: payment.shipmentId,
+              status: payment.shipment.currentStatus,
+              location: payment.shipment.originCity,
+              branchId:
+                payment.shipment.currentBranchId ??
+                payment.shipment.originBranchId,
+              remarks: `Payment received (${methodLabel}, Receipt ${receiptNumber})`,
+              isPublic: true,
+              createdById: params.verifiedByUserId ?? null,
+            },
+          });
+
+          await tx.auditLog.create({
+            data: {
+              companyId: payment.companyId,
+              actorId: params.verifiedByUserId ?? null,
+              action: "payment.completed",
+              entityType: "GatewayPayment",
+              entityId: payment.id,
+              metadata: sanitizePaymentEventPayload({
+                shipmentId: payment.shipmentId,
+                trackingNumber: payment.shipment.trackingNumber,
+                receiptNumber,
+                amountPaisa: payment.amountPaisa,
+                method: payment.method,
+                providerRef: params.providerRef ?? payment.providerRef,
+                source: params.eventSource,
+              }),
             },
           });
 
@@ -781,6 +857,7 @@ function deriveShipmentOnlineStatusFromPayment(
       return "PAID";
     case "PENDING":
     case "AWAITING_VERIFICATION":
+    case "REVIEW":
       return "PENDING";
     case "REFUNDED":
       return "REFUNDED";
@@ -795,7 +872,12 @@ async function syncNonPaidPaymentStatus(params: {
   paymentId: string;
   companyId: string;
   toStatus: Exclude<GatewayPaymentStatus, "PAID">;
+  txStatus?: KhaltiTransactionStatus | null;
   providerRef?: string | null;
+  khaltiTransactionId?: string | null;
+  payerMobile?: string | null;
+  fee?: number | null;
+  rawLookupJson?: Prisma.InputJsonValue;
   failureReason?: string | null;
   actorId?: string | null;
   eventType: string;
@@ -826,6 +908,7 @@ async function syncNonPaidPaymentStatus(params: {
 
       if (
         current.status === params.toStatus &&
+        current.txStatus === (params.txStatus ?? current.txStatus) &&
         current.failureReason === (params.failureReason ?? current.failureReason)
       ) {
         return { status: current.status };
@@ -835,7 +918,18 @@ async function syncNonPaidPaymentStatus(params: {
         where: { id: current.id },
         data: {
           status: params.toStatus,
+          ...(params.txStatus !== undefined
+            ? { txStatus: params.txStatus }
+            : {}),
           providerRef: params.providerRef ?? current.providerRef,
+          ...(params.khaltiTransactionId
+            ? { khaltiTransactionId: params.khaltiTransactionId }
+            : {}),
+          ...(params.payerMobile ? { payerMobile: params.payerMobile } : {}),
+          ...(typeof params.fee === "number" ? { fee: params.fee } : {}),
+          ...(params.rawLookupJson !== undefined
+            ? { rawLookupJson: params.rawLookupJson }
+            : {}),
           failureReason: params.failureReason ?? null,
           ...(params.actorId ? { verifiedByUserId: params.actorId } : {}),
         },
@@ -986,7 +1080,8 @@ export async function initiateKhaltiForShipment(
   } else {
     callbackParams.set("context", "staff");
   }
-  const returnUrl = `${appUrl}/api/payments/khalti/callback?${callbackParams.toString()}`;
+  const returnUrl = `${appUrl}/payments/khalti/return?${callbackParams.toString()}`;
+  const attemptPurchaseOrderId = `KHL-${shipment.trackingNumber}-${crypto.randomBytes(6).toString("hex")}`;
 
   // Create or reuse a pre-pidx failed row (allows "Try again" with the same idempotencyKey after gateway timeout)
   let paymentRow = existingByKey;
@@ -995,6 +1090,8 @@ export async function initiateKhaltiForShipment(
       where: { id: paymentRow.id },
       data: {
         status: "PENDING",
+        txStatus: "INITIATED",
+        purchaseOrderId: paymentRow.purchaseOrderId ?? attemptPurchaseOrderId,
         amountPaisa: payablePaisa,
         failureReason: null,
       },
@@ -1009,6 +1106,8 @@ export async function initiateKhaltiForShipment(
               shipmentId: shipment.id,
               method: "KHALTI",
               status: "PENDING",
+              txStatus: "INITIATED",
+              purchaseOrderId: attemptPurchaseOrderId,
               amountPaisa: payablePaisa,
               currency: "NPR",
               transactionUuid: crypto.randomUUID(),
@@ -1028,6 +1127,7 @@ export async function initiateKhaltiForShipment(
                 method: "KHALTI",
                 mode: config.mode,
                 amountPaisa: payablePaisa,
+                purchaseOrderId: created.purchaseOrderId,
                 trackingNumber: shipment.trackingNumber,
               }),
             },
@@ -1069,6 +1169,8 @@ export async function initiateKhaltiForShipment(
     );
   }
 
+  const resolvedPurchaseOrderId = paymentRow.purchaseOrderId ?? paymentRow.id;
+
   try {
     const khaltiRes = await initiateKhaltiPayment(
       {
@@ -1077,12 +1179,16 @@ export async function initiateKhaltiForShipment(
         returnUrl,
         websiteUrl: appUrl,
         amountPaisa: payablePaisa,
-        purchaseOrderId: paymentRow.id,
+        purchaseOrderId: resolvedPurchaseOrderId,
         purchaseOrderName: `Shipment ${shipment.trackingNumber}`,
         customerInfo: {
           name: shipment.senderName,
           email: shipment.senderEmail,
           phone: shipment.senderPhone,
+        },
+        merchantMeta: {
+          merchant_tracking_number: shipment.trackingNumber,
+          merchant_company_slug: params.companySlug,
         },
       },
       fetchFn
@@ -1091,6 +1197,14 @@ export async function initiateKhaltiForShipment(
     const expiresAt = Number.isNaN(Date.parse(khaltiRes.expires_at))
       ? new Date(Date.now() + 60 * 60 * 1000)
       : new Date(khaltiRes.expires_at);
+    const sanitizedInitJson = sanitizePaymentEventPayload(
+      khaltiRes.rawResponse ?? {
+        pidx: khaltiRes.pidx,
+        payment_url: khaltiRes.payment_url,
+        expires_at: khaltiRes.expires_at,
+        expires_in: khaltiRes.expires_in,
+      }
+    );
 
     await runWithTransientRetry("saveKhaltiPidx", () =>
       prisma.$transaction(async (tx) => {
@@ -1100,6 +1214,7 @@ export async function initiateKhaltiForShipment(
             pidx: khaltiRes.pidx,
             paymentUrl: khaltiRes.payment_url,
             expiresAt,
+            rawInitJson: sanitizedInitJson,
           },
         });
         await tx.gatewayPaymentEvent.create({
@@ -1112,6 +1227,7 @@ export async function initiateKhaltiForShipment(
             actorId: params.initiatedByUserId ?? null,
             payload: sanitizePaymentEventPayload({
               pidx: khaltiRes.pidx,
+              purchaseOrderId: resolvedPurchaseOrderId,
               expiresAt: expiresAt.toISOString(),
               mode: config.mode,
             }),
@@ -1136,10 +1252,11 @@ export async function initiateKhaltiForShipment(
       paymentId: paymentRow.id,
       companyId: params.companyId,
       toStatus: "FAILED",
+      txStatus: "FAILED",
       failureReason: reason,
       actorId: params.initiatedByUserId ?? null,
       eventType: "khalti.initiate_failed",
-      eventPayload: { reason },
+      eventPayload: { reason, purchaseOrderId: resolvedPurchaseOrderId },
     }).catch(() => undefined);
     throw err;
   }
@@ -1167,6 +1284,7 @@ export async function reconcileKhaltiPaymentById(
   options?: {
     callbackPurchaseOrderId?: string | null;
     callbackPidx?: string | null;
+    callbackMobile?: string | null;
     actorId?: string | null;
     source?: string;
   },
@@ -1184,9 +1302,12 @@ export async function reconcileKhaltiPaymentById(
     throw new NotFoundError("Payment record not found");
   }
 
+  const validPurchaseOrderIds = new Set(
+    [payment.purchaseOrderId, payment.id].filter(Boolean)
+  );
   if (
     options?.callbackPurchaseOrderId &&
-    options.callbackPurchaseOrderId !== payment.id
+    !validPurchaseOrderIds.has(options.callbackPurchaseOrderId)
   ) {
     throw new ValidationError(
       "Callback purchase_order_id does not match payment record"
@@ -1296,11 +1417,28 @@ export async function reconcileKhaltiPaymentById(
     expectedAmountPaisa: payment.amountPaisa,
   });
 
+  const maskedMobile = maskPayerMobile(options?.callbackMobile);
+  const sanitizedLookup = sanitizePaymentEventPayload(
+    lookup.rawResponse ?? {
+      pidx: lookup.pidx,
+      status: lookup.status,
+      total_amount: lookup.total_amount,
+      transaction_id: lookup.transaction_id,
+      fee: lookup.fee,
+      refunded: lookup.refunded,
+    }
+  );
+
   if (mapped.status === "PAID") {
     const finalized = await finalizeGatewayPaymentPaid({
       paymentId: payment.id,
       companyId: payment.companyId,
       providerRef: lookup.transaction_id,
+      khaltiTransactionId: lookup.transaction_id,
+      txStatus: "COMPLETED",
+      payerMobile: maskedMobile,
+      fee: lookup.fee,
+      rawLookupJson: sanitizedLookup,
       verifiedByUserId: options?.actorId ?? null,
       eventSource: options?.source ?? "khalti.lookup",
       eventMeta: {
@@ -1335,6 +1473,9 @@ export async function reconcileKhaltiPaymentById(
   const targetStatus: Exclude<GatewayPaymentStatus, "PAID"> = expiredByWallClock
     ? "EXPIRED"
     : mapped.status;
+  const targetTxStatus: KhaltiTransactionStatus = expiredByWallClock
+    ? "EXPIRED"
+    : mapped.txStatus;
   const reason = expiredByWallClock
     ? "Khalti payment link expired without completion."
     : mapped.failureReason;
@@ -1343,15 +1484,25 @@ export async function reconcileKhaltiPaymentById(
     paymentId: payment.id,
     companyId: payment.companyId,
     toStatus: targetStatus,
+    txStatus: targetTxStatus,
     providerRef: lookup.transaction_id,
+    khaltiTransactionId: lookup.transaction_id,
+    payerMobile: maskedMobile,
+    fee: lookup.fee,
+    rawLookupJson: sanitizedLookup,
     failureReason: reason,
     actorId: options?.actorId ?? null,
-    eventType: "khalti.lookup_synced",
+    eventType:
+      targetStatus === "REVIEW"
+        ? "khalti.flagged_for_review"
+        : "khalti.lookup_synced",
     eventPayload: {
       source: options?.source ?? "khalti.lookup",
       pidx: lookup.pidx,
       khaltiStatus: lookup.status,
+      txStatus: targetTxStatus,
       totalAmount: lookup.total_amount,
+      fee: lookup.fee,
       refunded: lookup.refunded,
     },
   });
@@ -1548,6 +1699,7 @@ export async function reconcileStalePendingPayments(
           where: { shipmentId: ship.id, status: "PENDING" },
           data: {
             status: "EXPIRED",
+            txStatus: "EXPIRED",
             failureReason: "Booking expired before online payment was completed.",
           },
         });
@@ -2488,4 +2640,188 @@ export async function getPaymentResultByTransactionUuid(
       ? NEPAL_BANK_LABELS[row.bankProof.bankAccount.bank]
       : null,
   };
+}
+
+export interface GatewayPaymentAdminItemDTO {
+  id: string;
+  transactionUuid: string;
+  shipmentId: string;
+  trackingNumber: string;
+  originCity: string;
+  destinationCity: string;
+  senderName: string;
+  receiverName: string;
+  method: GatewayPaymentMethod;
+  status: GatewayPaymentStatus;
+  txStatus: KhaltiTransactionStatus | null;
+  bookingConfirmation: BookingConfirmation;
+  amountPaisa: number;
+  currency: string;
+  purchaseOrderId: string | null;
+  pidx: string | null;
+  providerRef: string | null;
+  khaltiTransactionId: string | null;
+  payerMobile: string | null;
+  fee: number | null;
+  receiptNumber: string | null;
+  expiresAt: string | null;
+  paidAt: string | null;
+  failureReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  rawInitJson: unknown;
+  rawLookupJson: unknown;
+  events: Array<{
+    id: string;
+    eventType: string;
+    fromStatus: GatewayPaymentStatus | null;
+    toStatus: GatewayPaymentStatus | null;
+    payload: unknown;
+    createdAt: string;
+  }>;
+}
+
+export async function listGatewayPaymentsForAdmin(
+  ctx: TenantAuthContext,
+  filters?: {
+    status?: GatewayPaymentStatus | "ALL";
+    method?: GatewayPaymentMethod | "ALL";
+    q?: string;
+    dateFrom?: string;
+    dateTo?: string;
+  }
+): Promise<GatewayPaymentAdminItemDTO[]> {
+  if (
+    !ctx.permissions.has("payment.verify") &&
+    !ctx.permissions.has("finance.view") &&
+    !ctx.permissions.has("shipment.view")
+  ) {
+    throw new ForbiddenError("Missing permission to view payment transactions");
+  }
+
+  const branchFilter: Prisma.GatewayPaymentWhereInput =
+    isBranchScopedRole(ctx.role) && ctx.branchId
+      ? {
+          shipment: {
+            OR: [
+              { originBranchId: ctx.branchId },
+              { destinationBranchId: ctx.branchId },
+              { currentBranchId: ctx.branchId },
+            ],
+          },
+        }
+      : {};
+
+  const query = filters?.q?.trim();
+  const createdAtFilter: Prisma.DateTimeFilter = {};
+  if (filters?.dateFrom) {
+    const parsedFrom = new Date(`${filters.dateFrom}T00:00:00.000Z`);
+    if (!Number.isNaN(parsedFrom.getTime())) {
+      createdAtFilter.gte = parsedFrom;
+    }
+  }
+  if (filters?.dateTo) {
+    const parsedTo = new Date(`${filters.dateTo}T23:59:59.999Z`);
+    if (!Number.isNaN(parsedTo.getTime())) {
+      createdAtFilter.lte = parsedTo;
+    }
+  }
+
+  const rows = await ctx.db.gatewayPayment.findMany({
+    where: {
+      ...branchFilter,
+      ...(filters?.status && filters.status !== "ALL"
+        ? { status: filters.status }
+        : {}),
+      ...(filters?.method && filters.method !== "ALL"
+        ? { method: filters.method }
+        : {}),
+      ...(Object.keys(createdAtFilter).length > 0
+        ? { createdAt: createdAtFilter }
+        : {}),
+      ...(query
+        ? {
+            OR: [
+              { pidx: { contains: query, mode: "insensitive" } },
+              { purchaseOrderId: { contains: query, mode: "insensitive" } },
+              { khaltiTransactionId: { contains: query, mode: "insensitive" } },
+              { providerRef: { contains: query, mode: "insensitive" } },
+              { receiptNumber: { contains: query, mode: "insensitive" } },
+              { transactionUuid: { contains: query, mode: "insensitive" } },
+              {
+                shipment: {
+                  trackingNumber: { contains: query, mode: "insensitive" },
+                },
+              },
+            ],
+          }
+        : {}),
+    },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+    include: {
+      shipment: {
+        select: {
+          id: true,
+          trackingNumber: true,
+          originCity: true,
+          destinationCity: true,
+          senderName: true,
+          receiverName: true,
+          bookingConfirmation: true,
+        },
+      },
+      events: {
+        orderBy: { createdAt: "desc" },
+        take: 15,
+        select: {
+          id: true,
+          eventType: true,
+          fromStatus: true,
+          toStatus: true,
+          payload: true,
+          createdAt: true,
+        },
+      },
+    },
+  });
+
+  return rows.map((r) => ({
+    id: r.id,
+    transactionUuid: r.transactionUuid,
+    shipmentId: r.shipment.id,
+    trackingNumber: r.shipment.trackingNumber,
+    originCity: r.shipment.originCity,
+    destinationCity: r.shipment.destinationCity,
+    senderName: r.shipment.senderName,
+    receiverName: r.shipment.receiverName,
+    method: r.method,
+    status: r.status,
+    txStatus: r.txStatus,
+    bookingConfirmation: r.shipment.bookingConfirmation,
+    amountPaisa: r.amountPaisa,
+    currency: r.currency,
+    purchaseOrderId: r.purchaseOrderId,
+    pidx: r.pidx,
+    providerRef: r.providerRef,
+    khaltiTransactionId: r.khaltiTransactionId,
+    payerMobile: r.payerMobile,
+    fee: r.fee,
+    receiptNumber: r.receiptNumber,
+    expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,
+    paidAt: r.paidAt ? r.paidAt.toISOString() : null,
+    failureReason: r.failureReason,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+    rawInitJson: r.rawInitJson,
+    rawLookupJson: r.rawLookupJson,
+    events: r.events.map((e) => ({
+      id: e.id,
+      eventType: e.eventType,
+      fromStatus: e.fromStatus,
+      toStatus: e.toStatus,
+      payload: e.payload,
+      createdAt: e.createdAt.toISOString(),
+    })),
+  }));
 }

@@ -3,6 +3,7 @@ import {
   addMinor,
   fromMinorUnits,
   mulMinor,
+  nprToPaisa,
   pctOfMinor,
   subMinor,
   toMinorUnits,
@@ -23,6 +24,12 @@ describe("money helpers", () => {
     );
     expect(fromMinorUnits(mulMinor(toMinorUnits(12.5), 3))).toBe(37.5);
     expect(fromMinorUnits(pctOfMinor(toMinorUnits(1000), 13))).toBe(130);
+    // Decimal/integer parsing avoids IEEE-754 float drift on tricky decimals
+    expect(nprToPaisa("1.005")).toBe(101);
+    expect(nprToPaisa("19.99")).toBe(1999);
+    expect(nprToPaisa("100.1")).toBe(10010);
+    expect(nprToPaisa(10)).toBe(1000);
+    expect(nprToPaisa("250.75")).toBe(25075);
   });
 });
 

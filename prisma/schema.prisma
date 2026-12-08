@@ -1191,6 +1191,18 @@ enum GatewayPaymentStatus {
   CANCELLED
   EXPIRED
   REFUNDED
+  REVIEW
+}
+
+enum KhaltiTransactionStatus {
+  INITIATED
+  PENDING
+  COMPLETED
+  FAILED
+  EXPIRED
+  CANCELED
+  REFUNDED
+  REVIEW
 }
 
 enum PaymentGatewayMode {
@@ -1224,27 +1236,34 @@ enum BookingConfirmation {
 }
 
 model GatewayPayment {
-  id                String               @id @default(cuid())
-  companyId         String
-  shipmentId        String
-  method            GatewayPaymentMethod
-  status            GatewayPaymentStatus @default(PENDING)
-  amountPaisa       Int
-  currency          String               @default("NPR") @db.VarChar(3)
-  transactionUuid   String               @unique
-  providerRef       String?
-  pidx              String?              @unique
-  paymentUrl        String?
-  expiresAt         DateTime?
-  idempotencyKey    String               @unique
-  paidShipmentLock  String?              @unique
-  receiptNumber     String?
-  paidAt            DateTime?
-  initiatedByUserId String?
-  verifiedByUserId  String?
-  failureReason     String?
-  createdAt         DateTime             @default(now())
-  updatedAt         DateTime             @updatedAt
+  id                  String                   @id @default(cuid())
+  companyId           String
+  shipmentId          String
+  method              GatewayPaymentMethod
+  status              GatewayPaymentStatus     @default(PENDING)
+  txStatus            KhaltiTransactionStatus?
+  amountPaisa         Int
+  currency            String                   @default("NPR") @db.VarChar(3)
+  transactionUuid     String                   @unique
+  purchaseOrderId     String?                  @unique
+  providerRef         String?
+  khaltiTransactionId String?                  @unique
+  pidx                String?                  @unique
+  paymentUrl          String?
+  payerMobile         String?
+  fee                 Int?
+  expiresAt           DateTime?
+  idempotencyKey      String                   @unique
+  paidShipmentLock    String?                  @unique
+  receiptNumber       String?
+  paidAt              DateTime?
+  initiatedByUserId   String?
+  verifiedByUserId    String?
+  failureReason       String?
+  rawInitJson         Json?
+  rawLookupJson       Json?
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
 
   company     Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
   shipment    Shipment              @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
@@ -1254,6 +1273,7 @@ model GatewayPayment {
   bankProof   BankTransferProof?
 
   @@index([companyId, status, createdAt])
+  @@index([companyId, txStatus, createdAt])
   @@index([companyId, createdAt])
   @@index([companyId, shipmentId])
   @@index([status, createdAt])

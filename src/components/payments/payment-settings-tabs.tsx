@@ -80,6 +80,10 @@ export function PaymentSettingsTabs({
     paymentSettings.bankTransferEnabled
   );
   const [khaltiSecretInput, setKhaltiSecretInput] = React.useState("");
+  const [khaltiProbeResult, setKhaltiProbeResult] = React.useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [ttlHours, setTtlHours] = React.useState(
     String(paymentSettings.paymentLinkTtlHours)
   );
@@ -128,18 +132,20 @@ export function PaymentSettingsTabs({
 
   const handleTestKhalti = async () => {
     setTestingKhalti(true);
+    setKhaltiProbeResult(null);
     const res = await testKhaltiConnectionAction({
       mode,
       unsavedSecretKey: khaltiSecretInput.trim() || undefined,
     });
     setTestingKhalti(false);
     if (!res.ok) {
+      setKhaltiProbeResult({ ok: false, message: res.error });
       toast.error(res.error);
       return;
     }
-    toast.success(
-      `Khalti ${res.data.mode} connection verified (${res.data.endpoint})`
-    );
+    const msg = `${res.data.statusLabel} (${res.data.mode}: ${res.data.endpoint})`;
+    setKhaltiProbeResult({ ok: true, message: msg });
+    toast.success(msg);
   };
 
   const openBankModal = (acc?: BankAccountDTO) => {
@@ -350,6 +356,19 @@ export function PaymentSettingsTabs({
                   ) : null}
                 </div>
               </div>
+
+              {khaltiProbeResult ? (
+                <div
+                  role="status"
+                  className={
+                    khaltiProbeResult.ok
+                      ? "rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                      : "rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                  }
+                >
+                  {khaltiProbeResult.message}
+                </div>
+              ) : null}
             </div>
 
             <div className="flex items-center justify-between gap-4 rounded-lg border border-border p-4">
@@ -393,7 +412,7 @@ export function PaymentSettingsTabs({
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <FormField
                     label="Pending Payment Expiry (Minutes)"
-                    description="Unpaid online bookings expire automatically after this window (5 to 10,080 minutes)."
+                    description="Unpaid online bookings expire automatically after this window (5 to 10,080 minutes). Note: production Khalti payment links expire in 60 minutes by default."
                   >
                     <Input
                       type="number"

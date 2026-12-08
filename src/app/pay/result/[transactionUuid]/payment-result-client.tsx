@@ -123,14 +123,16 @@ export function PaymentResultClient({
                     : data.status === "AWAITING_VERIFICATION"
                       ? "Deposit Slip Submitted — Awaiting Verification"
                       : data.status === "PENDING"
-                        ? "Confirming Payment with Khalti"
-                        : data.status === "CANCELLED"
-                          ? "Payment Cancelled"
-                          : data.status === "EXPIRED"
-                            ? "Payment Session Expired"
-                            : data.status === "REFUNDED"
-                              ? "Payment Refunded"
-                              : "Payment Failed"}
+                        ? "Verifying your payment..."
+                        : data.status === "REVIEW"
+                          ? "Payment Held for Manual Review"
+                          : data.status === "CANCELLED"
+                            ? "Payment Cancelled"
+                            : data.status === "EXPIRED"
+                              ? "Payment Session Expired"
+                              : data.status === "REFUNDED"
+                                ? "Payment Refunded"
+                                : "Payment Failed"}
                 </h1>
                 <p className="text-xs text-muted-foreground">
                   {data.companyName}
@@ -266,7 +268,7 @@ export function PaymentResultClient({
               </Button>
             ) : null}
 
-            {!isPaid && !isPending && data.bookingConfirmation !== "EXPIRED" ? (
+            {!isPaid && !isPending && data.status !== "REVIEW" && data.bookingConfirmation !== "EXPIRED" ? (
               <Button
                 asChild
                 className={
@@ -277,7 +279,7 @@ export function PaymentResultClient({
               >
                 <Link href={retryHref}>
                   {publicToken || isTenantStaff
-                    ? "Try Payment Again"
+                    ? "Pay again"
                     : "View Shipment"}
                   <ArrowRight className="ml-1.5 size-4" />
                 </Link>
